@@ -21,10 +21,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Or: Actions → Release → Run workflow → type the version (e.g. v0.2.0).
+  # If that tag doesn't exist yet it is made from the newest commit on main.
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build, e.g. v0.2.0
+        description: Version to release, e.g. v0.2.0
         required: true
 
 permissions:
@@ -47,8 +49,20 @@ jobs:
       release_id: ${{ steps.r.outputs.id }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
+      - name: Make the version tag (when started with "Run workflow")
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::Type the version like v0.2.0"; exit 1 ;; esac
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists: rebuilding it."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "TableBill $TAG"
+            git push origin "$TAG"
+          fi
+          git fetch --tags --force
+          git checkout "$TAG"
       - id: r
         name: Create or reuse the draft release
         run: |
