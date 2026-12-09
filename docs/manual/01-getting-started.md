@@ -15,7 +15,8 @@ Download TableBill from **neel28sarkar.github.io/tablebill**. The page picks the
 - **Windows:** open `TableBill_…_x64-setup.exe` and click **Install**. No administrator password is needed. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**.
 - **Mac:** open `TableBill_…_universal.dmg` and drag **TableBill** into **Applications**, then open it. The first time, the Mac says it can't check the app: click **Done**. Then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to TableBill, and enter your Mac password. (macOS 14 or older: right-click TableBill → **Open** instead.)
 - **Linux:** install the `.deb` (Ubuntu / Mint), the `.rpm` (Fedora), or make the `.AppImage` executable and open it.
-- **No installation:** download the *web app* for your computer, unzip it, and double-click **Start TableBill (web)**. TableBill opens in your web browser.
+- **Windows on ARM laptops** (Snapdragon): use `TableBill_…_arm64-setup.exe`. Every TableBill download runs natively on its chip.
+- **No installation:** download the *web app* (`TableBill_…_web-app.zip`, one download for Windows, Mac and Linux), unzip it, and double-click **Start TableBill (web)** — `.bat` on Windows, `.command` on Mac. It runs only on this computer and opens in your web browser.
 
 The computer asks this only once; after that TableBill opens like any other app.
 

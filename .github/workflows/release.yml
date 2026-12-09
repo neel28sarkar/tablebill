@@ -2,11 +2,16 @@
 # the GitHub Release only when all the main downloads were built successfully.
 # Nobody ever has to build TableBill on their own computer.
 #
-#   Installers:   Windows x64 (.exe, .msi) · macOS universal (.dmg) · Linux x64 (.deb, .rpm, .AppImage)
-#   Web app:      ready-to-run folders for Windows, Mac (universal) and Linux
+#   Installers:   Windows x64 + ARM64 (.exe, .msi) · macOS universal (.dmg)
+#                 Linux x64 + ARM64 (.deb, .rpm, .AppImage)
+#   Web app:      ONE zip for every computer — launchers for Windows (.bat),
+#                 Mac (.command) and Linux (.sh), each running a native program
+#                 (Windows x64/ARM64, Mac universal, Linux x64/ARM64)
 #   Guides:       User Guide, Counter Cheat Sheet, Waiter Card (PDF)
-#   Extras:       Windows ARM64 and Linux ARM64 builds (included when they succeed)
 #   Checksums:    SHA256SUMS.txt for every file
+#
+# Everything runs natively — no emulation on any computer. Every build is
+# required: if one fails, nothing is published.
 #
 # Signing is not set up yet, so Windows and macOS ask once before the first
 # open (see docs/RELEASING.md and the download page).
@@ -58,10 +63,11 @@ jobs:
 
           | Your computer | Download |
           |---|---|
-          | Windows | \`TableBill_${VERSION}_x64-setup.exe\` |
+          | Windows (Intel / AMD) | \`TableBill_${VERSION}_x64-setup.exe\` |
+          | Windows on ARM (Snapdragon) | \`TableBill_${VERSION}_arm64-setup.exe\` |
           | Mac (any, Intel or Apple) | \`TableBill_${VERSION}_universal.dmg\` |
-          | Linux (Ubuntu, Mint, Debian) | \`TableBill_${VERSION}_amd64.deb\` |
-          | Use in a browser, no install | \`TableBill_${VERSION}_web-app_…\` for your system |
+          | Linux (Ubuntu, Mint, Debian) | \`TableBill_${VERSION}_amd64.deb\` (ARM: \`_arm64.deb\`) |
+          | No install — web app for any computer | \`TableBill_${VERSION}_web-app.zip\` |
           | Phones / tablets | Nothing to download: switch on *Waiter phones* on the counter computer |
 
           The **User Guide** (PDF) is attached below. Check files with \`SHA256SUMS.txt\`.
@@ -78,17 +84,15 @@ jobs:
   desktop:
     name: Installer · ${{ matrix.name }}
     needs: create
-    # ARM builds are extras: if one fails, the release still goes out without it.
-    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, args: --target x86_64-pc-windows-msvc, optional: false }
-          - { name: macOS universal, os: macos-latest, target: 'aarch64-apple-darwin,x86_64-apple-darwin', args: --target universal-apple-darwin, optional: false }
-          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, args: '', optional: false }
-          - { name: Windows ARM64, os: windows-11-arm, target: aarch64-pc-windows-msvc, args: --target aarch64-pc-windows-msvc, optional: true }
-          - { name: Linux ARM64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, args: '', optional: true }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, args: --target x86_64-pc-windows-msvc }
+          - { name: macOS universal, os: macos-latest, target: 'aarch64-apple-darwin,x86_64-apple-darwin', args: --target universal-apple-darwin }
+          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, args: '' }
+          - { name: Windows ARM64, os: windows-11-arm, target: aarch64-pc-windows-msvc, args: --target aarch64-pc-windows-msvc }
+          - { name: Linux ARM64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, args: '' }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -124,18 +128,19 @@ jobs:
           args: ${{ matrix.args }}
 
   # ---------------------------------------------------------------- web app
-  webapp:
-    name: Web app · ${{ matrix.name }}
+  # The local server program for every computer, built natively on each.
+  server:
+    name: Web app program · ${{ matrix.name }}
     needs: create
-    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows, os: windows-latest, kind: windows, optional: false }
-          - { name: Mac universal, os: macos-latest, kind: mac, optional: false }
-          - { name: Linux x64, os: ubuntu-22.04, kind: linux-x64, optional: false }
-          - { name: Linux ARM64, os: ubuntu-22.04-arm, kind: linux-arm64, optional: true }
+          - { name: Windows x64, os: windows-latest, dir: windows-x64, exe: tablebill-server.exe }
+          - { name: Windows ARM64, os: windows-11-arm, dir: windows-arm64, exe: tablebill-server.exe }
+          - { name: Mac universal, os: macos-latest, dir: macos, exe: tablebill-server }
+          - { name: Linux x64, os: ubuntu-22.04, dir: linux-x64, exe: tablebill-server }
+          - { name: Linux ARM64, os: ubuntu-22.04-arm, dir: linux-arm64, exe: tablebill-server }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -146,10 +151,10 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.kind == 'mac' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.dir == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: web-${{ matrix.kind }}
+          key: server-${{ matrix.dir }}
       - uses: ilammy/setup-nasm@v1
         if: runner.os == 'Windows'
       - name: Linux libraries
@@ -158,52 +163,69 @@ jobs:
       - name: Build the screens
         run: npm ci && npm run build
         working-directory: ui
-      - name: Build and package
+      - name: Build the program
         shell: bash
+        run: |
+          mkdir -p "out/${{ matrix.dir }}"
+          if [ "${{ matrix.dir }}" = macos ]; then
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p tablebill-server --target $t; done
+            lipo -create -output out/macos/tablebill-server \
+              target/aarch64-apple-darwin/release/tablebill-server target/x86_64-apple-darwin/release/tablebill-server
+            codesign --force --sign - out/macos/tablebill-server
+            lipo -info out/macos/tablebill-server
+          else
+            cargo build --release -p tablebill-server
+            cp "target/release/${{ matrix.exe }}" "out/${{ matrix.dir }}/"
+          fi
+          # Make sure the program really runs natively on this machine.
+          "out/${{ matrix.dir }}/${{ matrix.exe }}" --help 2>&1 | head -1
+          file "out/${{ matrix.dir }}/${{ matrix.exe }}" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.dir }}
+          path: out/
+          if-no-files-found: error
+
+  # One web-app zip for every computer.
+  webapp:
+    name: Web app · one zip for all computers
+    needs: [create, server]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: programs
+          merge-multiple: true
+      - name: Package
         run: |
           VERSION="${TAG#v}"
           D="TableBill-web-app"
-          mkdir -p "$D/Guides"
+          mkdir -p "$D/bin" "$D/Guides"
+          cp -r programs/* "$D/bin/"
+          for d in windows-x64 windows-arm64 macos linux-x64 linux-arm64; do
+            test -d "$D/bin/$d" || { echo "::error::Missing the $d program"; exit 1; }
+          done
+          chmod +x "$D"/bin/*/tablebill-server* || true
+          cp "packaging/Start TableBill (web).bat" "packaging/Start TableBill for waiter phones (web).bat" \
+             "packaging/Start TableBill (web).command" "packaging/Start TableBill for waiter phones (web).command" \
+             packaging/start-tablebill-web.sh packaging/README-WEB-APP.txt "$D/"
+          chmod +x "$D"/*.command "$D"/start-tablebill-web.sh
           cp docs/manual/pdf/*.pdf "$D/Guides/"
-          case "${{ matrix.kind }}" in
-            windows)
-              cargo build --release -p tablebill-server
-              mkdir -p "$D/bin/windows-x64"
-              cp target/release/tablebill-server.exe "$D/bin/windows-x64/"
-              cp "packaging/Start TableBill (web).bat" "packaging/Start TableBill for waiter phones (web).bat" "$D/"
-              OUT="TableBill_${VERSION}_web-app_windows.zip"
-              7z a -tzip "$OUT" "$D" >/dev/null ;;
-            mac)
-              for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p tablebill-server --target $t; done
-              mkdir -p "$D/bin/macos"
-              lipo -create -output "$D/bin/macos/tablebill-server" \
-                target/aarch64-apple-darwin/release/tablebill-server target/x86_64-apple-darwin/release/tablebill-server
-              codesign --force --sign - "$D/bin/macos/tablebill-server"
-              lipo -info "$D/bin/macos/tablebill-server"
-              cp "packaging/Start TableBill (web).command" "packaging/Start TableBill for waiter phones (web).command" "$D/"
-              chmod +x "$D"/*.command "$D/bin/macos/tablebill-server"
-              OUT="TableBill_${VERSION}_web-app_mac-universal.zip"
-              ditto -c -k --keepParent "$D" "$OUT" ;;
-            linux-*)
-              cargo build --release -p tablebill-server
-              ARCH="${{ matrix.kind }}"
-              mkdir -p "$D/bin/$ARCH"
-              cp target/release/tablebill-server "$D/bin/$ARCH/"
-              cp packaging/start-tablebill-web.sh "$D/"
-              chmod +x "$D/start-tablebill-web.sh" "$D/bin/$ARCH/tablebill-server"
-              OUT="TableBill_${VERSION}_web-app_${ARCH}.tar.gz"
-              tar -czf "$OUT" "$D" ;;
-          esac
-          # Quick check that the program really runs before it is published.
-          BIN=$(find "$D/bin" -type f -name 'tablebill-server*' | head -1)
-          "$BIN" --help 2>&1 | head -1
+          find "$D" -type f | sort
+          OUT="TableBill_${VERSION}_web-app.zip"
+          zip -r -X -q "$OUT" "$D"
+          ls -la "$OUT"
           gh release upload "$TAG" "$OUT" --clobber
 
   # ---------------------------------------------------------------- publish
   publish:
     name: Publish the release
     needs: [create, desktop, webapp]
-    # The next step checks every main download exists; optional ARM builds may be missing.
+    # Only when every installer and the web app were built.
     if: always() && needs.create.result == 'success' && needs.desktop.result == 'success' && needs.webapp.result == 'success'
     runs-on: ubuntu-22.04
     steps:
@@ -217,9 +239,9 @@ jobs:
           V="${TAG#v}"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort > have.txt
           cat have.txt
-          for want in "_x64-setup.exe" "_universal.dmg" "_amd64.deb" "_amd64.AppImage" \
-                      "web-app_windows.zip" "web-app_mac-universal.zip" "web-app_linux-x64.tar.gz" \
-                      "TableBill-User-Guide.pdf"; do
+          for want in "_x64-setup.exe" "_arm64-setup.exe" "_universal.dmg" \
+                      "_amd64.deb" "_arm64.deb" "_amd64.AppImage" "_aarch64.AppImage" \
+                      "_web-app.zip" "TableBill-User-Guide.pdf"; do
             grep -q -- "$want" have.txt || { echo "::error::Missing download: *$want"; exit 1; }
           done
       - name: Checksums

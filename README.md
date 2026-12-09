@@ -56,10 +56,13 @@ Or choose from the [**latest release**](../../releases/latest):
 
 | Your computer | File |
 |---|---|
-| **Windows** | `TableBill_x.y.z_x64-setup.exe` |
-| **Mac** (Intel or Apple chip) | `TableBill_x.y.z_universal.dmg` |
-| **Linux** | `.deb` (Ubuntu / Mint / Debian), `.rpm` (Fedora) or `.AppImage` (any) |
-| **No install** (web app) | `TableBill_x.y.z_web-app_…` for your system — unzip, double-click *Start TableBill (web)* |
+| **Windows** (Intel / AMD) | `TableBill_x.y.z_x64-setup.exe` |
+| **Windows on ARM** (Snapdragon) | `TableBill_x.y.z_arm64-setup.exe` |
+| **Mac** (Intel or Apple chip — one universal app) | `TableBill_x.y.z_universal.dmg` |
+| **Linux** x64 / ARM | `.deb` (Ubuntu / Mint / Debian), `.rpm` (Fedora) or `.AppImage` (any) — `amd64`/`x86_64` or `arm64`/`aarch64` |
+| **No install** (web app) | `TableBill_x.y.z_web-app.zip` — **one download for every computer**: unzip, double-click *Start TableBill (web)* (`.bat` Windows, `.command` Mac, `.sh` Linux) |
+
+Every build runs **natively** — Intel/AMD and ARM, no emulation anywhere.
 | **Phones and tablets** | Nothing to download — switch on *Waiter phones* on the counter computer |
 
 **First open:** TableBill isn't code-signed yet, so your computer asks once.

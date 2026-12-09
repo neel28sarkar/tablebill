@@ -12,7 +12,7 @@ if [ ! -x "$BIN" ]; then
   echo ""
   read -p "  Build it now? [Y/n] " ans
   case "$ans" in [nN]*) exit 0 ;; esac
-  if [ ! -f "$BUILD" ]; then echo "'Build installer (Mac).command' is missing next to the Web app folder."; read -p "Press Return to close."; exit 1; fi
+  if [ ! -f "$BUILD" ]; then echo "  Download the web app again from https://neel28sarkar.github.io/tablebill/"; read -p "Press Return to close."; exit 1; fi
   bash "$BUILD" || { read -p "The build stopped. Press Return to close."; exit 1; }
   [ -x "$BIN" ] || exit 1
 fi

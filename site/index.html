@@ -25,6 +25,8 @@
   .dl:hover { background:var(--od); }
   .dl small { font-weight:500; font-size:13px; opacity:.9; margin-top:2px; }
   .dl.busy { opacity:.7; pointer-events:none; }
+  .btn-web { display:inline-block; border:2px solid var(--o); color:var(--o); text-decoration:none; padding:10px 18px; border-radius:12px; font-weight:700; }
+  .btn-web:hover { background:rgba(232,89,12,.08); }
   .under { margin-top:12px; font-size:14px; color:var(--t2); }
   .shots { position:relative; min-height:300px; }
   .shots img { border-radius:12px; border:1px solid var(--b); box-shadow:0 10px 30px rgba(0,0,0,.12); display:block; }
@@ -102,7 +104,7 @@
       <li>Click <b>Install</b>. No administrator password is needed.</li>
       <li>TableBill opens. Follow the 3 set-up steps and <b>save your recovery key</b>.</li>
     </ol>
-    <p class="muted">Windows on an ARM laptop (e.g. Surface Pro X, Snapdragon)? The normal Windows download works; a native ARM version is listed below when available.</p>
+    <p class="muted">Windows laptop with an ARM chip (Snapdragon, Surface Pro X)? Use the <b>ARM</b> installer (<span class="k">…_arm64-setup.exe</span>) from the list below — the page picks it by itself in Chrome and Edge.</p>
   </div>
 
   <div class="panel steps" data-panel="mac" hidden>
@@ -136,7 +138,8 @@
   </div>
 
   <h2>No install? Use it in your browser</h2>
-  <p class="muted">The <b>web app</b> runs TableBill from a folder, without installing — handy on a shared or office computer. Unzip it and double-click <b>Start TableBill (web)</b>. The first time, Windows and Mac ask once, as in the steps above (Mac: <b>Privacy &amp; Security → Open Anyway</b>).</p>
+  <p class="muted">The <b>web app</b> is one download for every computer. It runs TableBill on this computer and opens it in your browser — nothing is installed and nothing goes to the internet. Unzip it and double-click <b>Start TableBill (web)</b> (<span class="k">.bat</span> on Windows, <span class="k">.command</span> on Mac, <span class="k">.sh</span> on Linux); it picks the native program for your computer by itself. The first time, Windows and Mac ask once, as in the steps above (Mac: <b>Privacy &amp; Security → Open Anyway</b>).</p>
+  <p><a class="btn-web" id="webdl" href="https://github.com/neel28sarkar/tablebill/releases/latest">Download the web app (.zip)</a></p>
 
   <h2 id="all">All downloads</h2>
   <p class="muted" id="ver">Latest version</p>
@@ -169,6 +172,13 @@
   var os = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document) ? 'phone'
          : /Windows/.test(ua) ? 'windows' : /Mac/.test(ua) ? 'mac' : /Linux|X11|CrOS/.test(ua) ? 'linux' : 'windows';
   var arm = /aarch64|arm64/i.test(ua);
+  // Chrome / Edge on Windows can say whether the PC has an ARM chip.
+  var archKnown = Promise.resolve();
+  if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    archKnown = navigator.userAgentData.getHighEntropyValues(['architecture'])
+      .then(function (v) { if (v.architecture === 'arm') arm = true; })
+      .catch(function () {});
+  }
 
   function showTab(name) {
     document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.os === name); });
@@ -193,10 +203,7 @@
     [/aarch64\.rpm$/, 'Linux ARM — Fedora'],
     [/_amd64\.AppImage$/, 'Linux — any distribution (AppImage)'],
     [/_aarch64\.AppImage$/, 'Linux ARM — any distribution (AppImage)'],
-    [/web-app_windows\.zip$/, 'Web app, no install — Windows'],
-    [/web-app_mac-universal\.zip$/, 'Web app, no install — Mac'],
-    [/web-app_linux-x64\.tar\.gz$/, 'Web app, no install — Linux'],
-    [/web-app_linux-arm64\.tar\.gz$/, 'Web app, no install — Linux ARM / Raspberry Pi'],
+    [/_web-app\.zip$/, 'Web app, no install — one download for Windows, Mac and Linux'],
     [/User-Guide\.pdf$/, 'User Guide (PDF)'],
     [/Cheat-Sheet\.pdf$/, 'Counter cheat sheet (PDF)'],
     [/Waiter-Card\.pdf$/, 'Waiter card (PDF)'],
@@ -211,7 +218,9 @@
     document.getElementById('dl-sub').textContent = sub;
   }
 
-  fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+  archKnown.then(function () {
+    return fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+  })
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (rel) {
       var a = rel.assets || [];
@@ -222,8 +231,8 @@
 
       var pick;
       if (os === 'windows') {
-        pick = (arm && find(a, /_arm64-setup\.exe$/)) || find(a, /_x64-setup\.exe$/);
-        setButton(pick, 'Download for Windows', pick ? pick.name + ' · ' + size(pick.size) : 'See all downloads');
+        pick = arm ? find(a, /_arm64-setup\.exe$/) : find(a, /_x64-setup\.exe$/);
+        setButton(pick, arm ? 'Download for Windows on ARM' : 'Download for Windows', pick ? pick.name + ' · ' + size(pick.size) : 'See all downloads');
       } else if (os === 'mac') {
         pick = find(a, /_universal\.dmg$/);
         setButton(pick, 'Download for Mac', pick ? 'Intel and Apple chips · ' + size(pick.size) : 'See all downloads');
@@ -234,6 +243,8 @@
         setButton(null, 'Using a phone or tablet?', 'No download needed — see "Phones & tablets" below');
         dl.href = '#install';
       }
+      var web = find(a, /_web-app\.zip$/);
+      if (web) { var w = document.getElementById('webdl'); w.href = web.browser_download_url; w.textContent = 'Download the web app (' + size(web.size) + ', all computers)'; }
       document.getElementById('under').innerHTML = 'Free for everyone · No account · No ads · <a href="#all">Other computers &amp; all downloads</a>';
 
       var rows = [];
