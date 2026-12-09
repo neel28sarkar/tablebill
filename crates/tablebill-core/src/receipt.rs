@@ -490,9 +490,9 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     }
     if s.printing.show_branding && !s.practice {
         b.push(Block::Blank);
-        b.push(Block::Small {
-            text: BRANDING.into(),
-        });
+        for line in branding_lines(s.printing.paper_width_mm) {
+            b.push(Block::Small { text: line });
+        }
     }
     practice_banner(s, &mut b);
     Receipt {
@@ -502,8 +502,20 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     }
 }
 
-/// The small line at the end of bills (can be switched off in Settings → Printing).
-pub const BRANDING: &str = "Billing by TableBill · neel28sarkar.github.io/tablebill";
+/// The small print at the end of bills (can be switched off in Settings → Printing).
+pub const BRANDING_NAME: &str = "Billing on TableBill";
+pub const BRANDING_URL: &str = "neel28sarkar.github.io/tablebill";
+
+/// "Billing on TableBill | neel28sarkar.github.io/tablebill" on one line
+/// when it fits; otherwise the two parts on their own lines, without the "|".
+pub fn branding_lines(paper_width_mm: u32) -> Vec<String> {
+    let one = format!("{BRANDING_NAME} | {BRANDING_URL}");
+    if one.chars().count() <= small_columns(paper_width_mm) {
+        vec![one]
+    } else {
+        vec![BRANDING_NAME.into(), BRANDING_URL.into()]
+    }
+}
 
 /// "upi" → "UPI", "cash" → "Cash".
 pub fn mode_label(mode: &str) -> String {
@@ -1050,10 +1062,25 @@ pub enum Rendered {
     Small(String),
 }
 
-/// The small font fits a third more characters on a line.
-pub fn small_columns(cols: usize) -> usize {
-    cols * 4 / 3
+/// Small print size in points. 6 pt is the thermal printer's own small
+/// font (font B, 17 dots tall at 203 dpi): still sharp, but much smaller.
+pub const SMALL_PT: f64 = 6.0;
+
+/// The part of the paper the printer can print on, in mm.
+pub fn printable_mm(paper_width_mm: u32) -> f64 {
+    let w = paper_width_mm.clamp(40, 120);
+    (if w <= 60 { w - 10 } else { w - 8 }) as f64
 }
+
+/// Characters of small print per line (6 pt Courier is 1.27 mm a character):
+/// 37 on 58 mm paper, 56 on 80 mm paper.
+pub fn small_columns(paper_width_mm: u32) -> usize {
+    (printable_mm(paper_width_mm) / (SMALL_PT * 25.4 / 72.0 * 0.6)).floor() as usize
+}
+
+/// Width of the UPI QR on paper: about 2.5 cm, enough for any phone to scan
+/// from a bill held in the hand.
+pub const QR_MM: f64 = 25.0;
 
 pub fn render_lines(r: &Receipt) -> Vec<Rendered> {
     let cols = r.columns;
@@ -1119,7 +1146,7 @@ pub fn render_lines(r: &Receipt) -> Vec<Rendered> {
             Block::Qr { data } => out.push(Rendered::Qr(data.clone())),
             Block::Blank => out.push(Rendered::Blank),
             Block::Small { text } => {
-                for l in wrap(text, small_columns(cols)) {
+                for l in wrap(text, small_columns(r.paper_width_mm)) {
                     out.push(Rendered::Small(l));
                 }
             }

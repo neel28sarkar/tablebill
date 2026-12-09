@@ -369,22 +369,28 @@ fn discounts_on_bill() {
     let narrow = plain_text(&s.bill_receipt(bill.id, false).unwrap());
     println!("---- 58 mm ----\n{narrow}\n");
     assert!(narrow.contains("Disc 10%: -48.00"));
-    // Small print (the "Billing by TableBill" line) uses the smaller font,
-    // which fits a third more characters.
-    let fits = |t: &str, cols: usize| {
+    // Small print (the "Billing on TableBill" line) is 6 pt, which fits more
+    // characters than the normal font.
+    let fits = |t: &str, cols: usize, paper: u32| {
         t.lines().all(|l| {
-            let small = l.contains("TableBill") || l.contains("github.io");
+            let small = l.contains("Billing on TableBill") || l.contains("github.io");
             l.chars().count()
                 <= if small {
-                    crate::receipt::small_columns(cols)
+                    crate::receipt::small_columns(paper)
                 } else {
                     cols
                 }
         })
     };
-    assert!(fits(&narrow, 32), "fits 58 mm");
-    assert!(fits(&w, 48), "fits 80 mm");
-    assert!(w.contains("Billing by TableBill"));
+    assert!(fits(&narrow, 32, 58), "fits 58 mm");
+    assert!(fits(&w, 48, 80), "fits 80 mm");
+    // 80 mm: one line with "|"; 58 mm: two lines, no "|".
+    assert!(w.contains("Billing on TableBill | neel28sarkar.github.io/tablebill"));
+    assert!(narrow.contains("Billing on TableBill\n"));
+    assert!(narrow.contains("neel28sarkar.github.io/tablebill"));
+    assert!(!narrow.contains("TableBill |"));
+    assert_eq!(crate::receipt::small_columns(58), 37);
+    assert_eq!(crate::receipt::small_columns(80), 56);
     std::fs::write(
         std::env::temp_dir().join("tb_bill.pdf"),
         s.bill_pdf(bill.id).unwrap().1,

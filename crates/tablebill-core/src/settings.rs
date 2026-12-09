@@ -248,7 +248,7 @@ pub struct Printing {
     pub print_qr: bool,
     /// Show the slip on screen before it prints (bills, reprints, reports).
     pub preview_before_print: bool,
-    /// One small line at the end of bills: "Billing by TableBill · …".
+    /// Small print at the end of bills: "Billing on TableBill | …".
     pub show_branding: bool,
 }
 impl Default for Printing {

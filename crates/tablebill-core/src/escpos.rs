@@ -85,9 +85,12 @@ pub fn ascii_receipt(r: &Receipt) -> Receipt {
 /// Monochrome raster (GS v 0) of a QR code, centred on the paper.
 fn qr_raster(data: &str, dots: usize) -> Option<Vec<u8>> {
     let m = upi::qr_matrix(data).ok()?;
-    let n = m.len() + 4; // 2-module quiet zone each side
-                         // Aim for a QR about 60% of the paper width, 3..8 dots per module.
-    let scale = ((dots * 6 / 10) / n).clamp(3, 8);
+    // About 2.5 cm wide (8 dots a mm), but never under 4 dots (0.5 mm) a
+    // module, so cheap printers still print it sharp enough to scan.
+    // n includes a 2-module quiet zone each side.
+    let n = m.len() + 4;
+    let target = (receipt::QR_MM * 8.0) as usize;
+    let scale = (target / n).clamp(4, 8);
     let size = n * scale;
     if size > dots {
         return None;

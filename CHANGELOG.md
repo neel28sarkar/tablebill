@@ -9,7 +9,8 @@
 - **Online orders (Swiggy, Zomato…):** type in an order with the app's order number, or let a connector send it (`POST /api/v1/online-orders`, see docs/ONLINE-ORDERS.md); "Paid online"; each app's sales and estimated commission in reports; Tally ledger for online receipts.
 - **Table bookings:** bookings by day with name, mobile, guests, time and table; booked tables show on the Tables screen; seat in one tap; no-show / cancel.
 - **Bill numbers YYYYMM/0001:** a count that restarts every month (or every 1 April, or never); TableBill checks the 16-character GST limit. Credit notes follow: CN/202612/0001.
-- **A small "Billing by TableBill" line** at the end of bills (can be switched off in Settings → Printing).
+- **Small print at the end of bills: "Billing on TableBill | neel28sarkar.github.io/tablebill"** (6 pt; two lines without the "|" on 58 mm paper). Can be switched off in Settings → Printing.
+- **Smaller UPI QR on bills**: about 2.5 cm square, still easy to scan.
 
 - **Encrypted Wi-Fi:** phones and tablets connect over HTTPS (TLS 1.2/1.3) with a certificate TableBill makes for the restaurant. It works offline and is locked to local addresses. A one-minute set-up page covers Android and iPhone/iPad.
 - **Phone approval:** each phone asks once with a 4-digit code, and the owner approves it at the counter. It can be removed at any time and stops working at once.

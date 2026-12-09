@@ -920,7 +920,6 @@ html[data-os='mac'] .toast {
   text-align: center;
 }
 .receipt .small {
-  font-size: 0.75em;
   line-height: 1.35;
 }
 .receipt .qr {
@@ -929,8 +928,9 @@ html[data-os='mac'] .toast {
   padding: 6px 0;
 }
 .receipt .qr svg {
-  width: 60%;
+  width: 100%;
   height: auto;
+  display: block;
 }
 
 /* ---- small additions: phone pairing, kitchen ---- */

@@ -39,6 +39,22 @@ function wrap(s: string, width: number): string[] {
   return out;
 }
 
+// Keep in step with receipt.rs (SMALL_PT, QR_MM, printable_mm).
+const SMALL_PT = 6;
+const MM_PER_PT = 25.4 / 72;
+const QR_MM = 25;
+function printableMm(paper: number) {
+  const w = Math.min(120, Math.max(40, paper));
+  return w <= 60 ? w - 10 : w - 8;
+}
+/** Size of one em of the main text, in mm on paper. */
+function baseMm(r: Receipt) {
+  return printableMm(r.paper_width_mm) / (r.columns * 0.6);
+}
+function smallColumns(paper: number) {
+  return Math.floor(printableMm(paper) / (SMALL_PT * MM_PER_PT * 0.6));
+}
+
 export function receiptHtml(r: Receipt): string {
   const cols = r.columns;
   const lines: string[] = [];
@@ -61,11 +77,14 @@ export function receiptHtml(r: Receipt): string {
     } else if (b.kind === 'rule') {
       lines.push(`<div>${esc(b.ch.repeat(cols))}</div>`);
     } else if (b.kind === 'small') {
-      for (const l of wrap(b.text, Math.floor((cols * 4) / 3))) {
-        lines.push(`<div class="c small">${esc(l)}</div>`);
+      // 6 pt, sized against the main text so previews scale with it.
+      const em = (SMALL_PT * MM_PER_PT) / baseMm(r);
+      for (const l of wrap(b.text, smallColumns(r.paper_width_mm))) {
+        lines.push(`<div class="c small" style="font-size:${em.toFixed(3)}em">${esc(l)}</div>`);
       }
     } else if (b.kind === 'qr') {
-      lines.push(`<div class="qr">${qrSvg(b.data, 1)}</div>`);
+      const em = QR_MM / baseMm(r);
+      lines.push(`<div class="qr"><div style="width:${em.toFixed(2)}em">${qrSvg(b.data, 1)}</div></div>`);
     } else {
       lines.push('<div>&nbsp;</div>');
     }
