@@ -700,3 +700,31 @@ fn forgot_pin_with_recovery_key() {
     assert!(s.login(id, "778899", "test").is_ok());
     assert!(s.session(&old_token).is_err());
 }
+
+#[test]
+fn bill_preview_saves_nothing() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, _pbm, chai) = seed(&s, &a);
+    let o = s.add_item(&a, t.id, chai.id, "", 3, "").unwrap();
+    let r = s
+        .bill_preview_receipt(&a, o.id, &BillOptions::default())
+        .unwrap();
+    let text = format!("{:?}", r.blocks);
+    assert!(text.contains("Masala Chai"));
+    // Nothing saved: the table is still open and the first real bill is still 0001.
+    assert_eq!(s.order(o.id).unwrap().status, "open");
+    let r2 = s
+        .bill_preview_receipt(&a, o.id, &BillOptions::default())
+        .unwrap();
+    assert_eq!(
+        format!("{:?}", r2.blocks).matches("/0001").count(),
+        text.matches("/0001").count()
+    );
+    let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert!(b.number.ends_with("0001"));
+    // A billed order can't be previewed again.
+    assert!(s
+        .bill_preview_receipt(&a, o.id, &BillOptions::default())
+        .is_err());
+}

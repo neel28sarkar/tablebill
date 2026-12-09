@@ -37,6 +37,24 @@ export function fail(e: unknown) {
   toast(msg, 'error', 6000);
 }
 
+// ---- print preview: show the slip before it prints ----
+export interface PrintPreview {
+  title: string;
+  receipt: any;
+  doPrint: () => Promise<void> | void;
+}
+export const printPreview = $state<{ current: PrintPreview | null }>({ current: null });
+/** Show the slip first (unless switched off in Settings → Printing), then print. */
+export async function withPreview(title: string, load: () => Promise<any>, doPrint: () => Promise<void> | void) {
+  if (app.settings?.printing?.preview_before_print === false) return doPrint();
+  try {
+    const receipt = await load();
+    printPreview.current = { title, receipt, doPrint };
+  } catch (e) {
+    fail(e);
+  }
+}
+
 export function isOwner() {
   return app.me?.role === 'owner';
 }

@@ -1696,12 +1696,50 @@ impl Store {
     /// Make the bill. The table is freed and the bill can no longer change.
     pub fn create_bill(&self, a: &Actor, order_id: i64, opts: &BillOptions) -> Result<Bill> {
         let s = self.settings();
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
+        let (bill, table_id) = Self::write_bill(&tx, &s, a, order_id, opts)?;
+        tx.commit()?;
+        drop(db);
+        self.emit("bill.created", json!({ "bill": bill }));
+        self.emit(
+            "order.updated",
+            json!({ "order_id": order_id, "table_id": table_id, "status": "billed" }),
+        );
+        let _ = self.daily_backup_if_due();
+        Ok(bill)
+    }
+
+    /// The bill exactly as "Print Bill" would make it, for the print
+    /// preview — built by the same code, then thrown away (nothing is saved,
+    /// no number is used up).
+    pub fn bill_preview_receipt(
+        &self,
+        a: &Actor,
+        order_id: i64,
+        opts: &BillOptions,
+    ) -> Result<Receipt> {
+        let s = self.settings();
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
+        let (bill, _) = Self::write_bill(&tx, &s, a, order_id, opts)?;
+        drop(tx); // rolled back
+        Ok(receipt::bill(&s, &bill, false))
+    }
+
+    /// Writes a bill inside the caller's transaction (no commit, no events).
+    fn write_bill(
+        tx: &rusqlite::Transaction,
+        s: &Settings,
+        a: &Actor,
+        order_id: i64,
+        opts: &BillOptions,
+    ) -> Result<(Bill, i64)> {
         opts.discount.validate()?;
         if !opts.discount.is_none() {
-            require_discount_allowed(a, &s)?;
+            require_discount_allowed(a, s)?;
         }
-        let db = self.db();
-        let order = Self::load_order(&db, order_id)?;
+        let order = Self::load_order(tx, order_id)?;
         if order.status != "open" {
             return Err(Error::Conflict("This order has already been billed".into()));
         }
@@ -1726,7 +1764,7 @@ impl Store {
             return Err(Error::invalid("There is nothing to bill on this table"));
         }
         let opts = &Self::opts_for(&order, opts);
-        let charges = Self::charges(&s, opts);
+        let charges = Self::charges(s, opts);
         let t = billing::compute(
             &lines
                 .iter()
@@ -1743,7 +1781,6 @@ impl Store {
             "all".to_string()
         };
         let digits = s.numbering.digits.clamp(1, 8) as usize;
-        let tx = db.unchecked_transaction()?;
         let mut seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM bills WHERE series = ?1",
             [&series],
@@ -1809,7 +1846,7 @@ impl Store {
             params![now(), order_id],
         )?;
         Self::audit(
-            &tx,
+            tx,
             a,
             "bill.create",
             format!(
@@ -1818,20 +1855,12 @@ impl Store {
                 crate::money::format(t.total)
             ),
         )?;
-        tx.commit()?;
-        let bill = db.query_row(
+        let bill = tx.query_row(
             &format!("{BILL_SELECT} WHERE b.id = ?1"),
             [bill_id],
             map_bill,
         )?;
-        drop(db);
-        self.emit("bill.created", json!({ "bill": bill }));
-        self.emit(
-            "order.updated",
-            json!({ "order_id": order_id, "table_id": order.table_id, "status": "billed" }),
-        );
-        let _ = self.daily_backup_if_due();
-        Ok(bill)
+        Ok((bill, order.table_id))
     }
 
     pub fn bill(&self, id: i64) -> Result<Bill> {

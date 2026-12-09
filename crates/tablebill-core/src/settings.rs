@@ -235,6 +235,8 @@ pub struct Printing {
     pub feed_lines: u32,
     /// Print the UPI QR on bills.
     pub print_qr: bool,
+    /// Show the slip on screen before it prints (bills, reprints, reports).
+    pub preview_before_print: bool,
 }
 impl Default for Printing {
     fn default() -> Self {
@@ -247,6 +249,7 @@ impl Default for Printing {
             cut_paper: true,
             bill_copies: 1,
             feed_lines: 4,
+            preview_before_print: true,
             print_qr: true,
         }
     }

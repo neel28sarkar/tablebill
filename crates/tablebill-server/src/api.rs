@@ -145,6 +145,7 @@ pub fn router(state: Shared) -> Router {
         .route("/orders/{id}/void", post(void_order))
         .route("/orders/{id}/kot", post(send_kot))
         .route("/orders/{id}/preview", post(preview_bill))
+        .route("/orders/{id}/bill-preview", post(bill_preview_receipt))
         .route("/orders/{id}/bill", post(create_bill))
         // bills
         .route("/bills", get(list_bills))
@@ -181,6 +182,7 @@ pub fn router(state: Shared) -> Router {
         // reports
         .route("/reports/sales", get(sales_report))
         .route("/reports/sales/print", post(print_report))
+        .route("/reports/sales/receipt", get(report_receipt))
         .route("/reports/sales/csv", get(sales_csv))
         .route("/reports/sales/save", post(save_report))
         // backups
@@ -952,6 +954,16 @@ async fn preview_bill(
 ) -> R<tablebill_core::billing::Totals> {
     Ok(Json(run(move || u.store.preview_bill(id, &o)).await?))
 }
+/// The bill as it will print, before it is made (print preview).
+async fn bill_preview_receipt(
+    u: User,
+    Path(id): Path<i64>,
+    Json(o): Json<BillOptions>,
+) -> R<receipt::Receipt> {
+    Ok(Json(
+        run(move || u.store.bill_preview_receipt(&u.actor, id, &o)).await?,
+    ))
+}
 #[derive(Deserialize)]
 struct CreateBillReq {
     #[serde(flatten)]
@@ -1235,6 +1247,13 @@ struct RangeQ {
 async fn sales_report(u: User, Query(q): Query<RangeQ>) -> R<SalesReport> {
     let (from, to) = range(q.from, q.to);
     Ok(Json(run(move || u.store.sales_report(&from, &to)).await?))
+}
+async fn report_receipt(u: User, Query(q): Query<RangeQ>) -> R<receipt::Receipt> {
+    let (from, to) = range(q.from, q.to);
+    let s = u.store.settings();
+    let st = u.store.clone();
+    let rep = run(move || st.sales_report(&from, &to)).await?;
+    Ok(Json(receipt::report(&s, &rep, "SALES REPORT")))
 }
 async fn print_report(u: User, Query(q): Query<RangeQ>) -> R<PrintOutcome> {
     let (from, to) = range(q.from, q.to);

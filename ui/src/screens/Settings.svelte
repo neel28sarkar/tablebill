@@ -502,6 +502,7 @@
       <div class="card pad stack">
         {#if s.features.kot_enabled}<Switch bind:checked={s.printing.kitchen_same_as_bill} label="Kitchen tickets on the bill printer" />{/if}
         <Switch bind:checked={s.printing.print_qr} label="Print UPI QR on bills" />
+        <Switch bind:checked={s.printing.preview_before_print} label="Show a preview before printing" hint="See the bill or report on screen first, then press Print. Kitchen tickets always print straight away." />
         <Switch bind:checked={s.printing.cut_paper} label="Cut the paper after printing" />
         <div class="grid2">
           <label class="lbl"><span>Copies of each bill</span><input class="field" type="number" min="1" max="5" bind:value={s.printing.bill_copies} /></label>

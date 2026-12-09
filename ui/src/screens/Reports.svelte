@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, currentToken } from '../lib/api';
-  import { app, fail, toast, isOwner, go } from '../lib/app.svelte';
+  import { app, fail, toast, isOwner, go, withPreview } from '../lib/app.svelte';
   import { rupees, dayRange, ymd } from '../lib/format';
   import { printReceipt } from '../lib/print';
   import Icon from '../components/Icon.svelte';
@@ -28,7 +28,10 @@
     api.get('/reports/sales?' + qs).then((r) => (rep = r)).catch(fail);
   });
 
-  async function print() {
+  function print() {
+    return withPreview('Sales report', () => api.get('/reports/sales/receipt?' + qs), printNow);
+  }
+  async function printNow() {
     try {
       const r = await api.post('/reports/sales/print?' + qs);
       if (r.printed) toast('Report printed', 'ok');

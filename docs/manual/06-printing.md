@@ -1,5 +1,7 @@
 # 6. Printers
 
+**Print preview.** When you press **Print Bill**, **Print again** or **Print** on a report, TableBill first shows the slip on screen exactly as it will print, at your paper width. Check it, then press **Print**, or **Cancel** to go back and change something; nothing is saved and no bill number is used until you print. Kitchen tickets always print straight away. To print without the preview, switch off **Show a preview before printing** in Settings → Printing.
+
 ![Printing settings](img/19-printing.jpg)
 
 1. **Paper width** — 58 mm, 80 mm, or any other width.

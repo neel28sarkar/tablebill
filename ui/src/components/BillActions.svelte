@@ -2,7 +2,7 @@
   // Everything you can do with a finished bill: take payment (with the UPI
   // QR on screen), reprint, PDF, email, WhatsApp, cancel.
   import { api } from '../lib/api';
-  import { app, toast, fail, isOwner } from '../lib/app.svelte';
+  import { app, toast, fail, isOwner, withPreview } from '../lib/app.svelte';
   import { rupees, toPaise, dateTime } from '../lib/format';
   import { printReceipt } from '../lib/print';
   import Icon from './Icon.svelte';
@@ -58,10 +58,12 @@
     });
 
   const reprint = () =>
-    act('print', async () => {
-      const r = await api.post(`/bills/${bill.id}/print`);
-      handlePrint(r);
-    });
+    withPreview(`Bill ${bill.number}`, () => api.get(`/bills/${bill.id}/receipt`), () =>
+      act('print', async () => {
+        const r = await api.post(`/bills/${bill.id}/print`);
+        handlePrint(r);
+      }),
+    );
 
   export function handlePrint(r: any) {
     if (r?.printed) toast('Sent to printer', 'ok');

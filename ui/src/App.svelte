@@ -17,6 +17,7 @@
   import Pair from './screens/Pair.svelte';
   import Kitchen from './screens/Kitchen.svelte';
   import Dialog from './components/Dialog.svelte';
+  import PrintPreview from './components/PrintPreview.svelte';
   import Tour from './components/Tour.svelte';
   import HelpPanel from './components/HelpPanel.svelte';
   import Spotlight from './components/Spotlight.svelte';
@@ -290,6 +291,8 @@
   {#if spot}<Spotlight target={spot} ondone={() => (spot = null)} />{/if}
   {#if tour}<Tour steps={isOwner() ? OWNER_TOUR : STAFF_TOUR} onclose={endTour} />{/if}
 {/if}
+
+<PrintPreview />
 
 {#if asking}
   <div class="on-top">

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { app, go, toast, fail, isOwner, canDiscount } from '../lib/app.svelte';
+  import { app, go, toast, fail, isOwner, canDiscount, withPreview } from '../lib/app.svelte';
   import { rupees, fromPaise, toPaise, toBp, bpLabel, discountText } from '../lib/format';
   import { printReceipt } from '../lib/print';
   import Icon from '../components/Icon.svelte';
@@ -470,7 +470,7 @@
     </div>
     {#snippet footer()}
       <button class="btn" onclick={() => (showBill = false)}>Back</button>
-      <button class="btn primary" disabled={busy} onclick={makeBill}><Icon name="print" />Print Bill</button>
+      <button class="btn primary" disabled={busy} onclick={() => withPreview('Bill preview', () => api.post(`/orders/${order.id}/bill-preview`, billOpts), makeBill)}><Icon name="print" />Print Bill</button>
     {/snippet}
   </Dialog>
 {/if}
