@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TableBill",
+  "version": "0.1.0",
+  "identifier": "org.tablebill.app",
+  "build": {
+    "beforeBuildCommand": "npm --prefix ../../ui run build",
+    "frontendDist": "../../../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "TableBill contributors",
+    "copyright": "Copyright TableBill contributors. Apache-2.0",
+    "category": "Business",
+    "shortDescription": "Free billing for restaurants and cafés",
+    "longDescription": "TableBill is free, open-source billing for restaurants and cafés: tables, menu, live orders, kitchen tickets, GST bills on thermal printers with UPI QR, PDF, email and WhatsApp. Works offline. Data is encrypted on your computer.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": { "installMode": "currentUser", "displayLanguageSelector": false }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    },
+    "linux": {
+      "deb": { "depends": ["cups-client"] }
+    }
+  }
+}

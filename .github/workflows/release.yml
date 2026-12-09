@@ -1,0 +1,132 @@
+# Builds installers for every platform when a version tag (v1.2.3) is pushed,
+# and attaches them to a draft GitHub Release for a maintainer to publish.
+#
+#   Windows  x64 + ARM64   .exe (NSIS) and .msi
+#   macOS    one universal app (Intel + Apple Silicon)   .dmg
+#   Linux    x64 + ARM64   .deb, .rpm, .AppImage
+#   Plus the stand-alone tablebill-server for each platform.
+#
+# Optional signing secrets (builds work without them, with OS warnings):
+#   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+#   Windows: sign the files with SignPath (free for open source) — see docs/RELEASING.md
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            args: --target aarch64-pc-windows-msvc
+          - name: macOS universal
+            os: macos-latest
+            target: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: ''
+          - name: Linux ARM64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            args: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf rpm
+      - name: Install dependencies
+        run: |
+          npm ci --prefix ui
+          npm ci --prefix apps/desktop
+      - name: Build installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: TableBill ${{ github.ref_name }}
+          releaseBody: See CHANGELOG.md. Download the file for your computer below.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  server:
+    name: Server ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: .exe }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, ext: .exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, ext: '' }
+          - { os: macos-latest, target: x86_64-apple-darwin, ext: '' }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, ext: '' }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, ext: '' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - run: npm ci && npm run build
+        working-directory: ui
+      - run: cargo build --release -p tablebill-server --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          name=tablebill-server-${{ github.ref_name }}-${{ matrix.target }}${{ matrix.ext }}
+          cp target/${{ matrix.target }}/release/tablebill-server${{ matrix.ext }} "$name"
+          echo "ASSET=$name" >> "$GITHUB_ENV"
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          draft: true
+          files: ${{ env.ASSET }}

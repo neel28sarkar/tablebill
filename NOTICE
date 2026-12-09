@@ -1,0 +1,7 @@
+TableBill
+Copyright TableBill contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes open-source components under their own licences (MIT, Apache-2.0,
+BSD and similar); see Cargo.lock and ui/package-lock.json for the full list.
+SQLCipher is licensed under a BSD-style licence by Zetetic LLC.

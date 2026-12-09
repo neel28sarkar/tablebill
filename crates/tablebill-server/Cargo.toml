@@ -1,0 +1,33 @@
+[package]
+name = "tablebill-server"
+description = "TableBill local server: REST API, live updates, LAN waiter mode and the web app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tablebill-server"
+path = "src/main.rs"
+
+[dependencies]
+tablebill-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["set-header", "limit"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = { version = "0.3", default-features = false }
+rust-embed = { version = "8", features = ["include-exclude"] }
+mime_guess = "2"
+local-ip-address = "0.6"
+open = "5"
+rand = "0.8"
+hex = "0.4"

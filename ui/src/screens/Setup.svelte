@@ -1,0 +1,218 @@
+<script lang="ts">
+  import { api, setToken } from '../lib/api';
+  import { fail } from '../lib/app.svelte';
+  import { readQrFromFile } from '../lib/qr';
+  import { toBp } from '../lib/format';
+  import { printReceipt } from '../lib/print';
+  import Icon from '../components/Icon.svelte';
+  import Switch from '../components/Switch.svelte';
+
+  let { ondone }: { ondone: (token: string) => void } = $props();
+
+  let step = $state(1);
+  let busy = $state(false);
+  // step 1
+  let business = $state('');
+  let owner = $state('');
+  let pin = $state('');
+  let pin2 = $state('');
+  // step 2
+  let token = '';
+  let recoveryKey = $state('');
+  let saved = $state(false);
+  // step 3
+  let tables = $state(10);
+  let seats = $state(4);
+  let paper = $state(80);
+  let vpa = $state('');
+  let gst = $state(false);
+  let gstRate = $state('5');
+  let gstin = $state('');
+  let qrMsg = $state('');
+
+  const pinOk = $derived(/^\d{4,8}$/.test(pin) && pin === pin2);
+
+  async function create() {
+    busy = true;
+    try {
+      const r = await api.post('/setup', { business_name: business, owner_name: owner, pin });
+      token = r.token;
+      setToken(token);
+      recoveryKey = r.recovery_key;
+      step = 2;
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function printKey() {
+    printReceipt({
+      columns: paper === 58 ? 32 : 48,
+      paper_width_mm: paper,
+      blocks: [
+        { kind: 'text', text: 'TableBill recovery key', align: 'center', bold: true, big: false },
+        { kind: 'text', text: business, align: 'center', bold: false, big: false },
+        { kind: 'rule', ch: '-' },
+        ...recoveryKey.split('-').reduce((rows: any[], part, i, all) => {
+          if (i % 2 === 0) rows.push({ kind: 'text', text: all.slice(i, i + 2).join('-'), align: 'center', bold: true, big: false });
+          return rows;
+        }, []),
+        { kind: 'rule', ch: '-' },
+        { kind: 'text', text: 'Keep this safe. It is needed to open your backups on a new computer.', align: 'left', bold: false, big: false },
+      ],
+    });
+  }
+
+  async function scanQr(e: Event) {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    if (!f) return;
+    qrMsg = 'Reading…';
+    const text = await readQrFromFile(f);
+    if (!text) return (qrMsg = 'No QR code found in that picture. Try a clearer photo or type the UPI ID.');
+    try {
+      const r = await api.post('/upi/parse', { text });
+      vpa = r.vpa;
+      qrMsg = `Found ${r.vpa}`;
+    } catch (err: any) {
+      qrMsg = err.message;
+    }
+  }
+
+  async function finish() {
+    busy = true;
+    try {
+      const s = await api.get('/settings');
+      s.printing.paper_width_mm = paper;
+      s.upi.vpa = vpa.trim();
+      s.features.gst_enabled = gst;
+      s.features.gst_rate_bp = toBp(gstRate) ?? 500;
+      s.business.gstin = gstin.trim();
+      s.business.country = 'India';
+      await api.put('/settings', s);
+      if (tables > 0) await api.post('/tables/bulk', { count: tables, seats, prefix: 'T' });
+      ondone(token);
+    } catch (e) {
+      fail(e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="wrap">
+  <div class="card panel">
+    <div class="head">
+      <img src="/icon.svg" alt="" width="44" height="44" />
+      <div>
+        <h1>Welcome to TableBill</h1>
+        <p class="muted">Free billing for restaurants and cafés · Step {step} of 3</p>
+      </div>
+    </div>
+    <div class="steps"><span class:on={step >= 1}></span><span class:on={step >= 2}></span><span class:on={step >= 3}></span></div>
+
+    {#if step === 1}
+      <form class="stack" onsubmit={(e) => { e.preventDefault(); if (pinOk) create(); }}>
+        <label class="lbl"><span>Restaurant or café name</span><input class="field" bind:value={business} placeholder="e.g. Chai Point" required maxlength="80" /></label>
+        <label class="lbl"><span>Your name</span><input class="field" bind:value={owner} placeholder="Owner / manager" required maxlength="40" /></label>
+        <div class="grid2">
+          <label class="lbl"><span>Choose a PIN (4–8 digits)</span><input class="field" type="password" inputmode="numeric" autocomplete="new-password" bind:value={pin} maxlength="8" /></label>
+          <label class="lbl"><span>Type the PIN again</span><input class="field" type="password" inputmode="numeric" autocomplete="new-password" bind:value={pin2} maxlength="8" /></label>
+        </div>
+        <p class="hint">You'll use this PIN to open TableBill. Staff get their own PINs later.</p>
+        {#if pin2 && pin !== pin2}<p class="small" style="color:var(--danger)">The PINs don't match.</p>{/if}
+        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={!business || !owner || !pinOk || busy}>Continue</button></div>
+      </form>
+    {:else if step === 2}
+      <div class="stack">
+        <h2>Your recovery key</h2>
+        <p>Your data is <b>encrypted</b> on this computer. If you move to a new computer or need to open a backup, you will need this key. <b>Nobody — not even TableBill's makers — can recover it for you.</b></p>
+        <div class="key mono">{recoveryKey}</div>
+        <div class="row wrap">
+          <button class="btn" onclick={() => navigator.clipboard?.writeText(recoveryKey)}><Icon name="copy" />Copy</button>
+          <button class="btn" onclick={printKey}><Icon name="print" />Print</button>
+        </div>
+        <label class="row" style="cursor:pointer"><input type="checkbox" bind:checked={saved} /> I've written it down or printed it and kept it safe</label>
+        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={!saved} onclick={() => (step = 3)}>Continue</button></div>
+      </div>
+    {:else}
+      <div class="stack">
+        <h2>Quick setup</h2>
+        <p class="muted">You can change all of this later in Settings.</p>
+        <div class="grid2">
+          <label class="lbl"><span>How many tables?</span><input class="field" type="number" min="0" max="200" bind:value={tables} /></label>
+          <label class="lbl"><span>Chairs per table</span><input class="field" type="number" min="1" max="50" bind:value={seats} /></label>
+        </div>
+        <div class="lbl">
+          <span>Thermal paper width</span>
+          <div class="seg">
+            <button class:on={paper === 58} onclick={() => (paper = 58)}>58 mm (2 inch)</button>
+            <button class:on={paper === 80} onclick={() => (paper = 80)}>80 mm (3 inch)</button>
+          </div>
+        </div>
+        <label class="lbl">
+          <span>UPI ID for payments</span>
+          <div class="row">
+            <input class="field grow" bind:value={vpa} placeholder="name@bank" />
+            <label class="btn"><Icon name="upi" />Scan your QR<input type="file" accept="image/*" class="hidden" onchange={scanQr} /></label>
+          </div>
+          <span class="hint">{qrMsg || 'Upload a photo or screenshot of your shop UPI QR and TableBill reads the ID from it.'}</span>
+        </label>
+        <Switch bind:checked={gst} label="Charge GST on bills" hint="Split equally into CGST and SGST" />
+        {#if gst}
+          <div class="grid2">
+            <label class="lbl"><span>GST rate (%)</span><input class="field" bind:value={gstRate} inputmode="decimal" /></label>
+            <label class="lbl"><span>GSTIN</span><input class="field mono" bind:value={gstin} maxlength="15" placeholder="15 characters" /></label>
+          </div>
+        {/if}
+        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={busy} onclick={finish}>Start using TableBill</button></div>
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .wrap {
+    min-height: 100%;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+  .panel {
+    width: min(620px, 100%);
+    padding: 28px 32px;
+  }
+  .head {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    margin-bottom: 18px;
+  }
+  .steps {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 22px;
+  }
+  .steps span {
+    flex: 1;
+    height: 4px;
+    border-radius: 4px;
+    background: var(--border-strong);
+    transition: background 0.3s;
+  }
+  .steps span.on {
+    background: var(--accent);
+  }
+  .key {
+    font-size: 1.15em;
+    padding: 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-2);
+    border: 1px dashed var(--border-strong);
+    word-break: break-all;
+    letter-spacing: 0.04em;
+    text-align: center;
+    user-select: all;
+  }
+</style>

@@ -1,0 +1,1209 @@
+//! HTTP API used by TableBill's own screens (`/api/...`) plus the router
+//! that ties everything together. The public extension API lives in `ext.rs`.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tablebill_core::billing::Discount;
+use tablebill_core::model::*;
+use tablebill_core::settings::{PrinterTarget, Settings};
+use tablebill_core::store::{BillOptions, Store};
+use tablebill_core::{events, mail, money, receipt, upi, Error};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+use crate::auth::{Open, User};
+use crate::printing::{self, PrintOutcome};
+use crate::{assets, ext, net, Shared};
+
+// ---------------------------------------------------------------- errors
+
+pub struct ApiError(pub Error);
+
+impl From<Error> for ApiError {
+    fn from(e: Error) -> Self {
+        ApiError(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match &self.0 {
+            Error::NotFound(_) => StatusCode::NOT_FOUND,
+            Error::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::Forbidden => StatusCode::FORBIDDEN,
+            Error::Unauthorized => StatusCode::UNAUTHORIZED,
+            Error::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            Error::Printer(_) | Error::Mail(_) => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        let message = match &self.0 {
+            // Don't leak internals; log them instead.
+            Error::Db(e) => {
+                tracing::error!("database: {e}");
+                let m = e.to_string();
+                if m.contains("cannot be") || m.contains("can never") {
+                    m
+                } else {
+                    "Something went wrong saving data".into()
+                }
+            }
+            Error::Io(e) => {
+                tracing::error!("io: {e}");
+                format!("File problem: {e}")
+            }
+            other => other.to_string(),
+        };
+        (
+            status,
+            Json(json!({ "error": self.0.kind(), "message": message })),
+        )
+            .into_response()
+    }
+}
+
+pub type R<T> = Result<Json<T>, ApiError>;
+
+/// Run blocking store work off the async threads.
+pub async fn run<T: Send + 'static>(
+    f: impl FnOnce() -> tablebill_core::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError(Error::Other(e.to_string())))?
+        .map_err(ApiError)
+}
+
+fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+// ---------------------------------------------------------------- router
+
+pub fn router(state: Shared) -> Router {
+    let api = Router::new()
+        // start-up, sign-in
+        .route("/status", get(status))
+        .route("/setup", post(setup))
+        .route("/recover", post(recover))
+        .route("/login-users", get(login_users))
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/me", get(me))
+        .route("/me/pin", post(change_pin))
+        .route("/events", get(events_stream))
+        // settings & people
+        .route("/settings", get(get_settings).put(put_settings))
+        .route("/users", get(list_users).post(save_user))
+        .route("/audit", get(audit))
+        .route("/recovery-key", post(recovery_key))
+        .route("/upi/parse", post(upi_parse))
+        .route("/printers", get(printers))
+        .route("/printers/test", post(printer_test))
+        // tables & menu
+        .route("/tables", get(list_tables).post(save_table))
+        .route("/tables/bulk", post(bulk_tables))
+        .route("/tables/{id}", delete(delete_table))
+        .route("/categories", get(list_categories).post(save_category))
+        .route("/categories/{id}", delete(delete_category))
+        .route("/menu", get(list_menu).post(save_item))
+        .route("/menu/{id}", delete(delete_item))
+        .route("/menu/import", post(import_menu))
+        // service
+        .route("/floor", get(floor))
+        .route("/tables/{id}/order", get(table_order))
+        .route("/tables/{id}/items", post(add_item))
+        .route("/tables/{id}/custom", post(add_custom))
+        .route("/tables/{id}/guests", post(set_guests))
+        .route("/lines/{id}", post(update_line))
+        .route("/orders/{id}/move", post(move_order))
+        .route("/orders/{id}/void", post(void_order))
+        .route("/orders/{id}/kot", post(send_kot))
+        .route("/orders/{id}/preview", post(preview_bill))
+        .route("/orders/{id}/bill", post(create_bill))
+        // bills
+        .route("/bills", get(list_bills))
+        .route("/bills/{id}", get(get_bill))
+        .route("/bills/{id}/receipt", get(bill_receipt))
+        .route("/bills/{id}/print", post(print_bill))
+        .route("/bills/{id}/pdf", get(bill_pdf))
+        .route("/bills/{id}/save-pdf", post(save_bill_pdf))
+        .route("/bills/{id}/pay", post(pay_bill))
+        .route("/bills/{id}/cancel", post(cancel_bill))
+        .route("/bills/{id}/email", post(email_bill))
+        .route("/bills/{id}/share", post(share_bill))
+        .route("/bills/{id}/upi", get(bill_upi))
+        // reports
+        .route("/reports/sales", get(sales_report))
+        .route("/reports/sales/print", post(print_report))
+        .route("/reports/sales/csv", get(sales_csv))
+        .route("/reports/sales/save", post(save_report))
+        // backups
+        .route("/backups", get(list_backups).post(backup_now))
+        .route("/backups/restore", post(restore_backup))
+        // extensions (owner manages them here)
+        .route("/extensions/catalog", get(ext_catalog))
+        .route("/extensions/tokens", get(list_tokens).post(create_token))
+        .route("/extensions/tokens/{id}", delete(revoke_token))
+        .route(
+            "/extensions/webhooks",
+            get(list_webhooks).post(create_webhook),
+        )
+        .route("/extensions/webhooks/{id}", delete(delete_webhook))
+        // this computer only
+        .route("/system/open", post(system_open))
+        .route("/system/reveal", post(system_reveal))
+        .nest("/v1", ext::router());
+
+    Router::new()
+        .nest("/api", api)
+        .fallback(assets::serve)
+        .layer(tower_http::limit::RequestBodyLimitLayer::new(
+            4 * 1024 * 1024,
+        ))
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+/// Every request: only answer to this computer's own names (blocks "DNS
+/// rebinding" tricks by websites), and add strict security headers.
+async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let host_only = if host.starts_with('[') {
+        host.split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        host.split(':').next().unwrap_or("").to_string()
+    };
+    let mut allowed = matches!(host_only.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    if !allowed && net::lan_wanted(&state) {
+        allowed = net::lan_ips().iter().any(|ip| ip.to_string() == host_only);
+    }
+    if !allowed {
+        return (StatusCode::MISDIRECTED_REQUEST, "Unknown host").into_response();
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(self), microphone=(), geolocation=()"),
+    );
+    res
+}
+
+fn is_local(peer: &SocketAddr) -> bool {
+    peer.ip().is_loopback()
+}
+
+// ---------------------------------------------------------------- start-up
+
+#[derive(Serialize)]
+struct Status {
+    app: &'static str,
+    version: &'static str,
+    api_version: u32,
+    setup: bool,
+    locked: bool,
+    business_name: String,
+    local: bool,
+    lan_enabled: bool,
+    lan_urls: Vec<String>,
+    key_location: Option<tablebill_core::keystore::KeyLocation>,
+    data_dir: Option<String>,
+}
+
+async fn status(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> R<Status> {
+    let store = state.store();
+    let local = is_local(&peer);
+    let (setup, name, key_location) = match &store {
+        Some(s) => {
+            let s2 = s.clone();
+            let setup = run(move || s2.is_setup()).await?;
+            (setup, s.settings().business.name, Some(s.key_location()))
+        }
+        None => (false, String::new(), None),
+    };
+    let lan = net::lan_wanted(&state);
+    Ok(Json(Status {
+        app: "TableBill",
+        version: tablebill_core::VERSION,
+        api_version: tablebill_core::EXTENSION_API_VERSION,
+        setup,
+        locked: store.is_none(),
+        business_name: name,
+        local,
+        lan_enabled: lan,
+        lan_urls: if lan {
+            net::lan_urls(state.port)
+        } else {
+            Vec::new()
+        },
+        key_location: if local { key_location } else { None },
+        data_dir: if local {
+            Some(state.config.data_dir.to_string_lossy().to_string())
+        } else {
+            None
+        },
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetupReq {
+    business_name: String,
+    owner_name: String,
+    pin: String,
+}
+
+async fn setup(
+    Open { store }: Open,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(b): Json<SetupReq>,
+) -> R<Value> {
+    if !is_local(&peer) {
+        return Err(ApiError(Error::invalid(
+            "Set up TableBill on the main computer first",
+        )));
+    }
+    let s = store.clone();
+    let pin = b.pin.clone();
+    let result = run(move || s.setup(&b.business_name, &b.owner_name, &b.pin)).await?;
+    let s = store.clone();
+    let uid = result.user.id;
+    let (token, user) = run(move || s.login(uid, &pin, "Main computer")).await?;
+    Ok(Json(
+        json!({ "token": token, "user": user, "recovery_key": result.recovery_key }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RecoverReq {
+    recovery_key: String,
+}
+
+async fn recover(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(b): Json<RecoverReq>,
+) -> R<Value> {
+    if !is_local(&peer) {
+        return Err(ApiError(Error::Forbidden));
+    }
+    if state.store().is_some() {
+        return Err(ApiError(Error::Conflict("TableBill is not locked".into())));
+    }
+    state.limiter.check(peer.ip())?;
+    let dir = state.config.data_dir.clone();
+    match run(move || Store::open_with_recovery_key(&dir, &b.recovery_key)).await {
+        Ok(store) => {
+            state.limiter.success(peer.ip());
+            crate::attach_store(&state, store);
+            Ok(ok())
+        }
+        Err(e) => {
+            state.limiter.fail(peer.ip());
+            Err(e)
+        }
+    }
+}
+
+async fn login_users(Open { store }: Open) -> R<Vec<Value>> {
+    let users = run(move || store.login_users()).await?;
+    Ok(Json(
+        users
+            .into_iter()
+            .map(|u| json!({ "id": u.id, "name": u.name }))
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    user_id: i64,
+    pin: String,
+    #[serde(default)]
+    device: String,
+}
+
+async fn login(
+    State(state): State<Shared>,
+    Open { store }: Open,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(b): Json<LoginReq>,
+) -> R<Value> {
+    state.limiter.check(peer.ip())?;
+    let device = if b.device.is_empty() {
+        peer.ip().to_string()
+    } else {
+        format!("{} ({})", b.device, peer.ip())
+    };
+    match run(move || store.login(b.user_id, &b.pin, &device)).await {
+        Ok((token, user)) => {
+            state.limiter.success(peer.ip());
+            Ok(Json(json!({ "token": token, "user": user })))
+        }
+        Err(e) => {
+            state.limiter.fail(peer.ip());
+            Err(e)
+        }
+    }
+}
+
+async fn logout(u: User, headers: axum::http::HeaderMap) -> R<Value> {
+    if let Some(t) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+    {
+        let t = t.to_string();
+        let s = u.store.clone();
+        run(move || s.logout(&t)).await?;
+    }
+    Ok(ok())
+}
+
+async fn me(u: User) -> R<Value> {
+    Ok(Json(
+        json!({ "user": { "id": u.actor.user_id, "name": u.actor.name, "role": u.actor.role }, "local": u.local }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct PinReq {
+    old_pin: String,
+    new_pin: String,
+}
+async fn change_pin(u: User, Json(b): Json<PinReq>) -> R<Value> {
+    run(move || u.store.change_own_pin(&u.actor, &b.old_pin, &b.new_pin)).await?;
+    Ok(ok())
+}
+
+/// Live updates. Uses Server-Sent Events; the screen reads it with fetch()
+/// so the sign-in token stays in a header, never in the address.
+async fn events_stream(
+    State(state): State<Shared>,
+    _u: User,
+) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let rx = state.events.subscribe();
+    let stream = BroadcastStream::new(rx)
+        .filter_map(|m| m.ok())
+        .map(|m| Ok(SseEvent::default().data(m)));
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+// ---------------------------------------------------------------- settings & people
+
+async fn get_settings(u: User) -> R<Settings> {
+    Ok(Json(u.store.settings().redacted()))
+}
+
+async fn put_settings(u: User, Json(s): Json<Settings>) -> R<Settings> {
+    let saved = run(move || u.store.save_settings(&u.actor, s)).await?;
+    Ok(Json(saved.redacted()))
+}
+
+async fn list_users(u: User) -> R<Vec<User_>> {
+    let users = run(move || u.store.users(&u.actor)).await?;
+    Ok(Json(users))
+}
+type User_ = tablebill_core::model::User;
+
+#[derive(Deserialize)]
+struct SaveUserReq {
+    id: Option<i64>,
+    name: String,
+    role: Role,
+    pin: Option<String>,
+    #[serde(default = "yes")]
+    active: bool,
+}
+fn yes() -> bool {
+    true
+}
+async fn save_user(u: User, Json(b): Json<SaveUserReq>) -> R<User_> {
+    Ok(Json(
+        run(move || {
+            u.store
+                .save_user(&u.actor, b.id, &b.name, b.role, b.pin.as_deref(), b.active)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct LimitQ {
+    limit: Option<i64>,
+}
+async fn audit(u: User, Query(q): Query<LimitQ>) -> R<Vec<AuditEntry>> {
+    Ok(Json(
+        run(move || u.store.audit_log(&u.actor, q.limit.unwrap_or(500))).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PinOnly {
+    pin: String,
+}
+async fn recovery_key(u: User, Json(b): Json<PinOnly>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::invalid(
+            "The recovery key can only be shown on the main computer",
+        )));
+    }
+    let key = run(move || u.store.recovery_key(&u.actor, &b.pin)).await?;
+    Ok(Json(json!({ "recovery_key": key })))
+}
+
+#[derive(Deserialize)]
+struct TextReq {
+    text: String,
+}
+async fn upi_parse(_u: User, Json(b): Json<TextReq>) -> R<Value> {
+    match upi::parse_upi_link(&b.text) {
+        Some((vpa, name)) => Ok(Json(json!({ "vpa": vpa, "payee_name": name }))),
+        None => Err(ApiError(Error::invalid("This QR is not a UPI payment QR"))),
+    }
+}
+
+async fn printers(_u: User) -> R<Vec<String>> {
+    Ok(Json(
+        run(|| Ok(tablebill_core::print::list_system_printers())).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PrinterTestReq {
+    target: PrinterTarget,
+}
+async fn printer_test(u: User, Json(b): Json<PrinterTestReq>) -> R<PrintOutcome> {
+    let s = u.store.settings();
+    let r = receipt::Receipt {
+        columns: s.printing.columns(),
+        paper_width_mm: s.printing.paper_width_mm,
+        blocks: vec![
+            receipt::Block::Text {
+                text: "TableBill".into(),
+                align: receipt::Align::Center,
+                bold: true,
+                big: true,
+            },
+            receipt::Block::Text {
+                text: "Printer test".into(),
+                align: receipt::Align::Center,
+                bold: false,
+                big: false,
+            },
+            receipt::Block::Rule { ch: '-' },
+            receipt::Block::Pre {
+                text: "1234567890"
+                    .repeat(12)
+                    .chars()
+                    .take(s.printing.columns())
+                    .collect(),
+                bold: false,
+            },
+            receipt::Block::Text {
+                text: format!(
+                    "{} mm paper, {} characters per line. The line above should just fit.",
+                    s.printing.paper_width_mm,
+                    s.printing.columns()
+                ),
+                align: receipt::Align::Left,
+                bold: false,
+                big: false,
+            },
+            receipt::Block::Qr {
+                data: "https://github.com/tablebill/tablebill".into(),
+            },
+            receipt::Block::Rule { ch: '-' },
+        ],
+    };
+    Ok(Json(
+        printing::print(&s, b.target, r, 1, "TableBill test").await,
+    ))
+}
+
+// ---------------------------------------------------------------- tables & menu
+
+#[derive(Deserialize)]
+struct AllQ {
+    all: Option<String>,
+}
+impl AllQ {
+    fn all(&self) -> bool {
+        matches!(self.all.as_deref(), Some("1" | "true" | "yes"))
+    }
+}
+
+async fn list_tables(u: User, Query(q): Query<AllQ>) -> R<Vec<DiningTable>> {
+    Ok(Json(run(move || u.store.tables(q.all())).await?))
+}
+async fn save_table(u: User, Json(t): Json<DiningTable>) -> R<DiningTable> {
+    Ok(Json(run(move || u.store.save_table(&u.actor, &t)).await?))
+}
+#[derive(Deserialize)]
+struct BulkTables {
+    count: i64,
+    seats: i64,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default)]
+    section: String,
+}
+async fn bulk_tables(u: User, Json(b): Json<BulkTables>) -> R<Vec<DiningTable>> {
+    Ok(Json(
+        run(move || {
+            u.store
+                .add_tables(&u.actor, b.count, b.seats, &b.prefix, &b.section)
+        })
+        .await?,
+    ))
+}
+async fn delete_table(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.delete_table(&u.actor, id)).await?;
+    Ok(ok())
+}
+async fn list_categories(u: User, Query(q): Query<AllQ>) -> R<Vec<Category>> {
+    Ok(Json(run(move || u.store.categories(q.all())).await?))
+}
+async fn save_category(u: User, Json(c): Json<Category>) -> R<Category> {
+    Ok(Json(
+        run(move || u.store.save_category(&u.actor, &c)).await?,
+    ))
+}
+async fn delete_category(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.delete_category(&u.actor, id)).await?;
+    Ok(ok())
+}
+async fn list_menu(u: User, Query(q): Query<AllQ>) -> R<Vec<MenuItem>> {
+    Ok(Json(run(move || u.store.menu(q.all())).await?))
+}
+async fn save_item(u: User, Json(i): Json<MenuItem>) -> R<MenuItem> {
+    Ok(Json(run(move || u.store.save_item(&u.actor, &i)).await?))
+}
+async fn delete_item(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.delete_item(&u.actor, id)).await?;
+    Ok(ok())
+}
+#[derive(Deserialize)]
+struct CsvReq {
+    csv: String,
+}
+async fn import_menu(u: User, Json(b): Json<CsvReq>) -> R<Value> {
+    let n = run(move || u.store.import_menu_csv(&u.actor, &b.csv)).await?;
+    Ok(Json(json!({ "imported": n })))
+}
+
+// ---------------------------------------------------------------- service
+
+async fn floor(u: User) -> R<Vec<TableStatus>> {
+    Ok(Json(run(move || u.store.floor()).await?))
+}
+async fn table_order(u: User, Path(id): Path<i64>) -> R<Option<Order>> {
+    Ok(Json(run(move || u.store.open_order_for_table(id)).await?))
+}
+#[derive(Deserialize)]
+struct AddItemReq {
+    item_id: i64,
+    #[serde(default)]
+    portion: String,
+    #[serde(default = "one")]
+    qty: i64,
+    #[serde(default)]
+    note: String,
+}
+fn one() -> i64 {
+    1
+}
+async fn add_item(u: User, Path(table): Path<i64>, Json(b): Json<AddItemReq>) -> R<Order> {
+    Ok(Json(
+        run(move || {
+            u.store
+                .add_item(&u.actor, table, b.item_id, &b.portion, b.qty, &b.note)
+        })
+        .await?,
+    ))
+}
+#[derive(Deserialize)]
+struct CustomReq {
+    name: String,
+    price: i64,
+    #[serde(default = "one")]
+    qty: i64,
+}
+async fn add_custom(u: User, Path(table): Path<i64>, Json(b): Json<CustomReq>) -> R<Order> {
+    Ok(Json(
+        run(move || {
+            u.store
+                .add_custom_item(&u.actor, table, &b.name, b.price, b.qty)
+        })
+        .await?,
+    ))
+}
+#[derive(Deserialize)]
+struct GuestsReq {
+    guests: Option<i64>,
+}
+async fn set_guests(u: User, Path(table): Path<i64>, Json(b): Json<GuestsReq>) -> R<Order> {
+    Ok(Json(
+        run(move || u.store.set_guests(&u.actor, table, b.guests)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct LineReq {
+    qty: Option<i64>,
+    note: Option<String>,
+    discount: Option<Discount>,
+}
+async fn update_line(u: User, Path(id): Path<i64>, Json(b): Json<LineReq>) -> R<Order> {
+    let order = run(move || {
+        let mut order = None;
+        if let Some(n) = b.note {
+            order = Some(u.store.set_line_note(&u.actor, id, &n)?);
+        }
+        if let Some(d) = b.discount {
+            order = Some(u.store.set_line_discount(&u.actor, id, d)?);
+        }
+        if let Some(q) = b.qty {
+            order = Some(u.store.set_line_qty(&u.actor, id, q)?);
+        }
+        order.ok_or_else(|| Error::invalid("Nothing to change"))
+    })
+    .await?;
+    Ok(Json(order))
+}
+#[derive(Deserialize)]
+struct MoveReq {
+    table_id: i64,
+}
+async fn move_order(u: User, Path(id): Path<i64>, Json(b): Json<MoveReq>) -> R<Order> {
+    Ok(Json(
+        run(move || u.store.move_order(&u.actor, id, b.table_id)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct ReasonReq {
+    #[serde(default)]
+    reason: String,
+}
+async fn void_order(u: User, Path(id): Path<i64>, Json(b): Json<ReasonReq>) -> R<Value> {
+    run(move || u.store.void_order(&u.actor, id, &b.reason)).await?;
+    Ok(ok())
+}
+async fn send_kot(u: User, Path(id): Path<i64>) -> R<Value> {
+    let s = u.store.settings();
+    let store = u.store.clone();
+    let actor = u.actor.clone();
+    let r = run(move || store.send_kot(&actor, id)).await?;
+    match r {
+        None => Ok(Json(json!({ "nothing_new": true }))),
+        Some(r) => {
+            let out =
+                printing::print(&s, printing::kitchen_target(&s), r, 1, "TableBill KOT").await;
+            Ok(Json(serde_json::to_value(out).unwrap_or_default()))
+        }
+    }
+}
+async fn preview_bill(
+    u: User,
+    Path(id): Path<i64>,
+    Json(o): Json<BillOptions>,
+) -> R<tablebill_core::billing::Totals> {
+    Ok(Json(run(move || u.store.preview_bill(id, &o)).await?))
+}
+#[derive(Deserialize)]
+struct CreateBillReq {
+    #[serde(flatten)]
+    opts: BillOptions,
+    #[serde(default = "yes")]
+    print: bool,
+}
+async fn create_bill(u: User, Path(id): Path<i64>, Json(b): Json<CreateBillReq>) -> R<Value> {
+    let s = u.store.settings();
+    let store = u.store.clone();
+    let actor = u.actor.clone();
+    let bill = run(move || store.create_bill(&actor, id, &b.opts)).await?;
+    let print = if b.print {
+        Some(do_print_bill(&u.store, &s, bill.id).await?)
+    } else {
+        None
+    };
+    Ok(Json(json!({ "bill": bill, "print": print })))
+}
+
+async fn do_print_bill(
+    store: &Arc<Store>,
+    s: &Settings,
+    bill_id: i64,
+) -> Result<PrintOutcome, ApiError> {
+    let st = store.clone();
+    let r = run(move || st.bill_receipt(bill_id, true)).await?;
+    let num = store.bill(bill_id).map(|b| b.number).unwrap_or_default();
+    Ok(printing::print(
+        s,
+        s.printing.bill_printer.clone(),
+        r,
+        s.printing.bill_copies,
+        &format!("Bill {num}"),
+    )
+    .await)
+}
+
+// ---------------------------------------------------------------- bills
+
+#[derive(Deserialize)]
+struct BillsQ {
+    from: Option<String>,
+    to: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
+    limit: Option<i64>,
+}
+async fn list_bills(u: User, Query(q): Query<BillsQ>) -> R<Vec<Bill>> {
+    Ok(Json(
+        run(move || {
+            if let Some(text) = q.q.filter(|t| !t.trim().is_empty()) {
+                return u.store.search_bills(&text, q.limit.unwrap_or(100));
+            }
+            let (from, to) = range(q.from, q.to);
+            u.store
+                .bills(&from, &to, q.status.as_deref(), q.limit.unwrap_or(500))
+        })
+        .await?,
+    ))
+}
+
+/// Default range: today.
+pub fn range(from: Option<String>, to: Option<String>) -> (String, String) {
+    let today = chrono::Local::now().date_naive();
+    let start = today
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .single();
+    let start = start
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+        .unwrap_or_default();
+    let end = (today + chrono::Duration::days(1))
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .single()
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+        .unwrap_or_default();
+    (
+        from.filter(|f| !f.is_empty()).unwrap_or(start),
+        to.filter(|t| !t.is_empty()).unwrap_or(end),
+    )
+}
+
+async fn get_bill(u: User, Path(id): Path<i64>) -> R<Bill> {
+    Ok(Json(run(move || u.store.bill(id)).await?))
+}
+async fn bill_receipt(u: User, Path(id): Path<i64>) -> R<receipt::Receipt> {
+    Ok(Json(run(move || u.store.bill_receipt(id, false)).await?))
+}
+async fn print_bill(u: User, Path(id): Path<i64>) -> R<PrintOutcome> {
+    let s = u.store.settings();
+    Ok(Json(do_print_bill(&u.store, &s, id).await?))
+}
+async fn bill_pdf(u: User, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (name, bytes) = run(move || u.store.bill_pdf(id)).await?;
+    Ok(pdf_response(&name, bytes))
+}
+pub fn pdf_response(name: &str, bytes: Vec<u8>) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{name}\""),
+        )
+        .body(Body::from(bytes))
+        .unwrap()
+}
+async fn save_bill_pdf(u: User, Path(id): Path<i64>) -> R<Value> {
+    let path = run(move || {
+        let (name, bytes) = u.store.bill_pdf(id)?;
+        u.store.save_export("Bills", &name, &bytes)
+    })
+    .await?;
+    Ok(Json(json!({ "path": path.to_string_lossy() })))
+}
+#[derive(Deserialize)]
+struct PayReq {
+    mode: String,
+    reference: Option<String>,
+}
+async fn pay_bill(u: User, Path(id): Path<i64>, Json(b): Json<PayReq>) -> R<Bill> {
+    Ok(Json(
+        run(move || {
+            u.store
+                .mark_paid(&u.actor, id, &b.mode, b.reference.as_deref(), None, None)
+        })
+        .await?,
+    ))
+}
+async fn cancel_bill(u: User, Path(id): Path<i64>, Json(b): Json<ReasonReq>) -> R<Bill> {
+    Ok(Json(
+        run(move || u.store.cancel_bill(&u.actor, id, &b.reason)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct EmailReq {
+    to: String,
+}
+async fn email_bill(u: User, Path(id): Path<i64>, Json(b): Json<EmailReq>) -> R<Value> {
+    run(move || {
+        let s = u.store.settings();
+        let bill = u.store.bill(id)?;
+        let (name, bytes) = u.store.bill_pdf(id)?;
+        let body = format!(
+            "Dear guest,\n\nThank you for dining at {}. Your bill {} for ₹{} is attached.\n\n{}\n",
+            s.business.name,
+            bill.number,
+            money::format(bill.total),
+            s.business.footer
+        );
+        mail::send(
+            &s.email,
+            mail::OutgoingMail {
+                to: &b.to,
+                subject: &format!("Your bill {} from {}", bill.number, s.business.name),
+                body: &body,
+                attachment_name: &name,
+                attachment: bytes,
+            },
+        )
+    })
+    .await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct ShareReq {
+    /// "whatsapp" (more channels can be added by extensions).
+    channel: String,
+    #[serde(default)]
+    phone: String,
+}
+/// If a messaging extension is installed it sends the bill; otherwise we
+/// prepare a WhatsApp chat with the bill summary for the cashier to send.
+async fn share_bill(u: User, Path(id): Path<i64>, Json(b): Json<ShareReq>) -> R<Value> {
+    let phone: String = b.phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    let phone = if phone.len() == 10 {
+        format!("91{phone}")
+    } else {
+        phone
+    };
+    let store = u.store.clone();
+    let channel = b.channel.to_lowercase();
+    let out = run(move || {
+        let s = store.settings();
+        let bill = store.bill(id)?;
+        if store.has_subscriber("bill.share_requested") {
+            store.emit(
+                "bill.share_requested",
+                json!({ "channel": channel, "phone": phone, "bill": bill, "pdf_path": format!("/api/v1/bills/{id}/pdf") }),
+            );
+            return Ok(json!({ "handled_by_extension": true }));
+        }
+        if channel != "whatsapp" {
+            return Err(Error::invalid("No extension is installed for this channel"));
+        }
+        let mut msg = format!(
+            "*{}*\nBill {} · Table {}\n{}\n",
+            s.business.name,
+            bill.number,
+            bill.table_name,
+            receipt::display_time(&bill.created_at)
+        );
+        for l in &bill.lines {
+            let name = if l.portion.is_empty() { l.name.clone() } else { format!("{} ({})", l.name, l.portion) };
+            msg.push_str(&format!("{} x {} = ₹{}\n", l.qty, name, money::format(l.amount)));
+        }
+        if bill.item_discount + bill.discount != 0 {
+            msg.push_str(&format!("Discount: -₹{}\n", money::format(bill.item_discount + bill.discount)));
+        }
+        if bill.service_charge != 0 {
+            msg.push_str(&format!("Service charge: ₹{}\n", money::format(bill.service_charge)));
+        }
+        if bill.cgst + bill.sgst != 0 {
+            msg.push_str(&format!("GST: ₹{}\n", money::format(bill.cgst + bill.sgst)));
+        }
+        msg.push_str(&format!("*Total: ₹{}*\n", money::format(bill.total)));
+        if bill.status == BillStatus::Unpaid && upi::is_valid_vpa(&s.upi.vpa) {
+            msg.push_str(&format!("Pay by UPI to {} (note: Bill {})\n", s.upi.vpa, bill.number));
+        }
+        if !s.business.footer.is_empty() {
+            msg.push_str(&format!("\n{}", s.business.footer));
+        }
+        let enc: String = percent_encode(&msg);
+        let url = if phone.is_empty() { format!("https://wa.me/?text={enc}") } else { format!("https://wa.me/{phone}?text={enc}") };
+        Ok(json!({ "whatsapp_url": url, "message": msg }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn bill_upi(u: User, Path(id): Path<i64>) -> R<Value> {
+    let out = run(move || {
+        let s = u.store.settings();
+        let bill = u.store.bill(id)?;
+        if !upi::is_valid_vpa(&s.upi.vpa) {
+            return Err(Error::invalid("Add your UPI ID in Settings → Payments"));
+        }
+        let payee = if s.upi.payee_name.is_empty() {
+            s.business.name.clone()
+        } else {
+            s.upi.payee_name.clone()
+        };
+        let link = upi::payment_link(
+            &s.upi.vpa,
+            &payee,
+            bill.total,
+            &bill.number,
+            &s.upi.mcc,
+            s.upi.merchant,
+        );
+        let svg = upi::qr_svg(&link)?;
+        Ok(json!({ "link": link, "svg": svg, "vpa": s.upi.vpa, "amount": bill.total }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+// ---------------------------------------------------------------- reports
+
+#[derive(Deserialize)]
+struct RangeQ {
+    from: Option<String>,
+    to: Option<String>,
+}
+async fn sales_report(u: User, Query(q): Query<RangeQ>) -> R<SalesReport> {
+    let (from, to) = range(q.from, q.to);
+    Ok(Json(run(move || u.store.sales_report(&from, &to)).await?))
+}
+async fn print_report(u: User, Query(q): Query<RangeQ>) -> R<PrintOutcome> {
+    let (from, to) = range(q.from, q.to);
+    let s = u.store.settings();
+    let st = u.store.clone();
+    let rep = run(move || st.sales_report(&from, &to)).await?;
+    let r = receipt::report(&s, &rep, "SALES REPORT");
+    Ok(Json(
+        printing::print(
+            &s,
+            s.printing.bill_printer.clone(),
+            r,
+            1,
+            "TableBill report",
+        )
+        .await,
+    ))
+}
+async fn sales_csv(u: User, Query(q): Query<RangeQ>) -> Result<Response, ApiError> {
+    let (from, to) = range(q.from, q.to);
+    let name = report_name(&from, &to);
+    let csv = run(move || u.store.bills_csv(&from, &to)).await?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{name}\""),
+        )
+        .body(Body::from(format!("\u{feff}{csv}")))
+        .unwrap())
+}
+fn report_name(from: &str, to: &str) -> String {
+    format!(
+        "{}_Sales_{}_to_{}.csv",
+        chrono::Local::now().format("%Y-%m-%d"),
+        &from[..from.len().min(10)],
+        &to[..to.len().min(10)]
+    )
+}
+async fn save_report(u: User, Query(q): Query<RangeQ>) -> R<Value> {
+    let (from, to) = range(q.from, q.to);
+    let name = report_name(&from, &to);
+    let path = run(move || {
+        let csv = u.store.bills_csv(&from, &to)?;
+        u.store
+            .save_export("Reports", &name, format!("\u{feff}{csv}").as_bytes())
+    })
+    .await?;
+    Ok(Json(json!({ "path": path.to_string_lossy() })))
+}
+
+// ---------------------------------------------------------------- backups
+
+async fn list_backups(u: User) -> R<Value> {
+    if !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let s = u.store.clone();
+    let list = run(move || s.backups()).await?;
+    let dir = u
+        .store
+        .backup_dir()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(Json(json!({ "folder": dir, "backups": list })))
+}
+async fn backup_now(u: User) -> R<Value> {
+    if !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let p = run(move || u.store.backup_now()).await?;
+    Ok(Json(json!({ "path": p.to_string_lossy() })))
+}
+#[derive(Deserialize)]
+struct RestoreReq {
+    name: String,
+}
+async fn restore_backup(u: User, Json(b): Json<RestoreReq>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::invalid(
+            "Restore can only be done on the main computer",
+        )));
+    }
+    run(move || u.store.restore_backup(&u.actor, &b.name)).await?;
+    Ok(ok())
+}
+
+// ---------------------------------------------------------------- extensions
+
+async fn ext_catalog(_u: User) -> R<Value> {
+    Ok(Json(json!({
+        "scopes": SCOPES.iter().map(|(k, v)| json!({ "id": k, "label": v })).collect::<Vec<_>>(),
+        "events": events::EVENT_NAMES.iter().map(|(k, v)| json!({ "id": k, "label": v })).collect::<Vec<_>>(),
+        "api_version": tablebill_core::EXTENSION_API_VERSION,
+    })))
+}
+async fn list_tokens(u: User) -> R<Vec<ApiToken>> {
+    Ok(Json(run(move || u.store.api_tokens(&u.actor)).await?))
+}
+#[derive(Deserialize)]
+struct TokenReq {
+    name: String,
+    scopes: Vec<String>,
+}
+async fn create_token(u: User, Json(b): Json<TokenReq>) -> R<Value> {
+    let (t, raw) = run(move || u.store.create_api_token(&u.actor, &b.name, &b.scopes)).await?;
+    Ok(Json(json!({ "token": t, "secret": raw })))
+}
+async fn revoke_token(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.revoke_api_token(&u.actor, id)).await?;
+    Ok(ok())
+}
+async fn list_webhooks(u: User) -> R<Vec<Webhook>> {
+    Ok(Json(run(move || u.store.webhooks(&u.actor)).await?))
+}
+#[derive(Deserialize)]
+struct WebhookReq {
+    name: String,
+    url: String,
+    events: Vec<String>,
+}
+async fn create_webhook(u: User, Json(b): Json<WebhookReq>) -> R<Value> {
+    let (w, secret) =
+        run(move || u.store.create_webhook(&u.actor, &b.name, &b.url, &b.events)).await?;
+    Ok(Json(json!({ "webhook": w, "secret": secret })))
+}
+async fn delete_webhook(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.delete_webhook(&u.actor, id)).await?;
+    Ok(ok())
+}
+
+// ---------------------------------------------------------------- this computer
+
+#[derive(Deserialize)]
+struct UrlReq {
+    url: String,
+}
+/// Open WhatsApp / email links in the computer's default app (the desktop
+/// window cannot open them itself). Only from this computer, only safe links.
+async fn system_open(u: User, Json(b): Json<UrlReq>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let allowed = [
+        "https://wa.me/",
+        "https://api.whatsapp.com/",
+        "mailto:",
+        "https://github.com/tablebill/",
+    ];
+    if !allowed.iter().any(|p| b.url.starts_with(p)) || b.url.contains(['\n', '\r', '"']) {
+        return Err(ApiError(Error::invalid("This link cannot be opened")));
+    }
+    run(move || open::that_detached(&b.url).map_err(|e| Error::Other(e.to_string()))).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct RevealReq {
+    /// "exports" | "backups" | "bills" | "reports"
+    folder: String,
+}
+async fn system_reveal(u: User, Json(b): Json<RevealReq>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let dir = match b.folder.as_str() {
+        "backups" => u.store.backup_dir()?,
+        "bills" => u.store.export_dir()?.join("Bills"),
+        "reports" => u.store.export_dir()?.join("Reports"),
+        _ => u.store.export_dir()?,
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError(Error::Io(e)))?;
+    run(move || open::that_detached(&dir).map_err(|e| Error::Other(e.to_string()))).await?;
+    Ok(ok())
+}
