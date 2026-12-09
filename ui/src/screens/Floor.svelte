@@ -3,6 +3,7 @@
   import { app, go, fail, isOwner, loadSettings } from '../lib/app.svelte';
   import { rupees, since } from '../lib/format';
   import Icon from '../components/Icon.svelte';
+  import Dialog from '../components/Dialog.svelte';
 
   let { tick }: { tick: number } = $props();
   let floor = $state<any[]>([]);
@@ -27,7 +28,8 @@
   });
 
   const f = $derived(app.settings?.features || {});
-  const takeaways = $derived(floor.filter((t) => t.takeaway));
+  const takeaways = $derived(floor.filter((t) => t.takeaway && !t.source));
+  const onlineOrders = $derived(floor.filter((t) => t.takeaway && t.source));
   const sections = $derived.by(() => {
     const m = new Map<string, any[]>();
     if (f.dine_in_enabled === false) return [];
@@ -39,6 +41,29 @@
     return [...m.entries()];
   });
   const busy = $derived(floor.filter((t) => t.order_id && !t.takeaway));
+  const platforms = $derived((f.online_platforms || []).filter((p: any) => p.active));
+
+  // ---------- online order (Swiggy, Zomato…) ----------
+  let onl = $state<{ platform: string; ref: string } | null>(null);
+  function openOnline() {
+    onl = { platform: platforms[0]?.name || '', ref: '' };
+  }
+  async function startOnline() {
+    starting = true;
+    try {
+      const o = await api.post('/online/orders', { platform: onl!.platform, order_ref: onl!.ref });
+      onl = null;
+      go('/table/' + o.table_id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      starting = false;
+    }
+  }
+  const timeOf = (at: string) => {
+    const [h, m] = at.slice(11, 16).split(':').map(Number);
+    return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+  };
   let starting = $state(false);
   async function newTakeaway() {
     starting = true;
@@ -90,11 +115,17 @@
     <div>
       <h1>{f.dine_in_enabled === false ? 'Orders' : 'Tables'}</h1>
       <p class="muted">
-        {#if f.dine_in_enabled !== false}{busy.length} of {floor.length - takeaways.length} tables occupied{/if}{#if takeaways.length}{f.dine_in_enabled !== false ? ' · ' : ''}{takeaways.length} takeaway{/if}{#if running} · running {rupees(running)}{/if}
+        {#if f.dine_in_enabled !== false}{busy.length} of {floor.filter((t) => !t.takeaway).length} tables occupied{/if}{#if takeaways.length}{f.dine_in_enabled !== false ? ' · ' : ''}{takeaways.length} takeaway{/if}{#if onlineOrders.length}{` · ${onlineOrders.length} online`}{/if}{#if running}{` · running ${rupees(running)}`}{/if}
       </p>
     </div>
     {#if f.takeaway_enabled !== false}
       <button class="btn primary big" data-tour="takeaway" disabled={starting} onclick={newTakeaway} title="Start an order with no table (parcel / counter)"><Icon name="plus" />New takeaway</button>
+    {/if}
+    {#if f.online_orders && platforms.length}
+      <button class="btn big" disabled={starting} onclick={openOnline} title="An order from Swiggy, Zomato or another app"><Icon name="bag" />Online order</button>
+    {/if}
+    {#if f.reservations}
+      <button class="btn big" onclick={() => go('/bookings')} title="Table bookings"><Icon name="calendar" />Bookings</button>
     {/if}
     <span class="spacer"></span>
     <div class="legend small muted" data-tour="legend">
@@ -116,6 +147,19 @@
           <span class="tick">{#if st.done}<Icon name="check" size={14} />{/if}</span>
           <span class="grow">{st.label}</span>
           {#if !st.done}<Icon name="chevron" size={16} />{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if onlineOrders.length}
+    <div class="section-title">Online orders</div>
+    <div class="grid" style="margin-bottom:8px">
+      {#each onlineOrders as t (t.order_id)}
+        <button class="tile occupied takeaway" class:kot={t.pending_kot > 0 && f.kot_enabled} onclick={() => go('/table/' + t.table.id)}>
+          <div class="row"><span class="tname">{t.table.name}</span><span class="spacer"></span><span class="badge busy">Online</span></div>
+          <div class="amt num">{rupees(t.amount)}</div>
+          <div class="row small"><span class="muted">{t.items} item{t.items === 1 ? '' : 's'}</span><span class="spacer"></span><span class="muted" data-now={now}>{since(t.opened_at)}</span></div>
         </button>
       {/each}
     </div>
@@ -156,10 +200,13 @@
           {#if occupied}
             <div class="amt num">{rupees(t.amount)}</div>
             <div class="row small">
-              <span class="muted">{t.items} item{t.items === 1 ? '' : 's'}</span>
+              <span class="muted">{t.items} item{t.items === 1 ? '' : 's'}{t.part_billed ? ' left · part billed' : ''}</span>
               <span class="spacer"></span>
               <span class="muted" data-now={now}>{since(t.opened_at)}</span>
             </div>
+          {:else if t.booking}
+            <div class="booked small"><Icon name="calendar" size={13} />Booked {timeOf(t.booking.at)}</div>
+            <div class="small muted">{t.booking.name} · {t.booking.guests}</div>
           {:else}
             <div class="free-label">Free</div>
           {/if}
@@ -169,7 +216,37 @@
   {/each}
 </div>
 
+{#if onl}
+  <Dialog title="Online order" onclose={() => (onl = null)}>
+    <div class="stack">
+      <div class="lbl">
+        <span>From</span>
+        <div class="seg">
+          {#each platforms as p}<button class:on={onl.platform === p.name} onclick={() => (onl!.platform = p.name)}>{p.name}</button>{/each}
+        </div>
+      </div>
+      <label class="lbl">
+        <span>{onl.platform} order number</span>
+        <input class="field mono" bind:value={onl.ref} maxlength="30" placeholder="e.g. 4417" onkeydown={(e) => e.key === 'Enter' && onl?.ref.trim() && startOnline()} />
+      </label>
+      <p class="hint">Type the order number shown in the {onl.platform} partner app, then add the items. The bill and reports show it as a {onl.platform} order.</p>
+    </div>
+    {#snippet footer()}
+      <button class="btn" onclick={() => (onl = null)}>Cancel</button>
+      <button class="btn primary" disabled={starting || !onl?.ref.trim()} onclick={startOnline}>Start order</button>
+    {/snippet}
+  </Dialog>
+{/if}
+
 <style>
+  .booked {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    font-weight: 600;
+    margin-top: 8px;
+  }
   .page-pad {
     padding: 24px 28px 40px;
   }

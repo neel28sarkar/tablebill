@@ -1270,7 +1270,8 @@ impl Store {
         } else {
             Vec::new()
         };
-        let booking_for = |t: &DiningTable| bookings.iter().find(|b| b.table_id == Some(t.id)).cloned();
+        let booking_for =
+            |t: &DiningTable| bookings.iter().find(|b| b.table_id == Some(t.id)).cloned();
         let status = |t: DiningTable, o: Option<&Order>| match o {
             Some(o) => TableStatus {
                 order_id: Some(o.id),
@@ -1330,7 +1331,12 @@ impl Store {
     }
 
     /// A takeaway order, or an online order when `source` names the platform.
-    pub(crate) fn new_takeaway_from(&self, a: &Actor, source: &str, source_ref: &str) -> Result<Order> {
+    pub(crate) fn new_takeaway_from(
+        &self,
+        a: &Actor,
+        source: &str,
+        source_ref: &str,
+    ) -> Result<Order> {
         let db = self.db();
         let tx = db.unchecked_transaction()?;
         let free: Option<i64> = tx
@@ -1465,7 +1471,9 @@ impl Store {
         let mut offered = item.addons.clone();
         if let Some(cid) = item.category_id {
             let cat: Option<String> = db
-                .query_row("SELECT addons FROM categories WHERE id = ?1", [cid], |r| r.get(0))
+                .query_row("SELECT addons FROM categories WHERE id = ?1", [cid], |r| {
+                    r.get(0)
+                })
                 .optional()?;
             if let Some(c) = cat {
                 for x in serde_json::from_str::<Vec<Addon>>(&c).unwrap_or_default() {
@@ -1480,7 +1488,9 @@ impl Store {
             let x = offered
                 .iter()
                 .find(|o| o.name.eq_ignore_ascii_case(name.trim()))
-                .ok_or_else(|| Error::invalid(format!("'{}' is not an extra for this item", name.trim())))?;
+                .ok_or_else(|| {
+                    Error::invalid(format!("'{}' is not an extra for this item", name.trim()))
+                })?;
             if !chosen.iter().any(|c| c.name == x.name) {
                 chosen.push(x.clone());
             }
@@ -2042,16 +2052,23 @@ impl Store {
                 .filter(|v| !v.is_empty())
         };
         // Does this bill take everything that is left? Then the table is freed.
-        let closes = order
-            .lines
-            .iter()
-            .all(|l| l.open_qty() == picked.iter().find(|(p, _)| p.id == l.id).map_or(0, |(_, k)| *k));
+        let closes = order.lines.iter().all(|l| {
+            l.open_qty()
+                == picked
+                    .iter()
+                    .find(|(p, _)| p.id == l.id)
+                    .map_or(0, |(_, k)| *k)
+        });
         let earlier: i64 = tx.query_row(
             "SELECT count(*) FROM bills WHERE order_id = ?1 AND root_id IS NULL",
             [order_id],
             |r| r.get(0),
         )?;
-        let split_part = if earlier > 0 || !closes { earlier + 1 } else { 0 };
+        let split_part = if earlier > 0 || !closes {
+            earlier + 1
+        } else {
+            0
+        };
         tx.execute(
             "INSERT INTO bills (number, series, seq, order_id, table_name, guests, created_at, created_by, lines,
                 subtotal, discount, discount_label, service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp,
@@ -2213,7 +2230,9 @@ impl Store {
     /// must add up to the bill exactly.
     pub fn pay_split(&self, a: &Actor, bill_id: i64, parts: Vec<PaymentPart>) -> Result<Bill> {
         if parts.len() > 1 && !self.settings().features.split_bills {
-            return Err(Error::invalid("Split payments are switched off in Settings"));
+            return Err(Error::invalid(
+                "Split payments are switched off in Settings",
+            ));
         }
         let bill = self.bill(bill_id)?;
         self.record_payment(a, bill, parts, None)
@@ -2276,7 +2295,8 @@ impl Store {
             .map(|p| p.reference.as_str())
             .filter(|r| !r.is_empty())
             .collect();
-        let reference = (!refs.is_empty()).then(|| refs.join("; ").chars().take(80).collect::<String>());
+        let reference =
+            (!refs.is_empty()).then(|| refs.join("; ").chars().take(80).collect::<String>());
         let provider = provider
             .map(|v| v.trim().chars().take(40).collect::<String>())
             .filter(|v| !v.is_empty());

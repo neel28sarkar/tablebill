@@ -28,7 +28,8 @@ fn map_booking(r: &Row) -> rusqlite::Result<Reservation> {
     })
 }
 
-const BOOKING_SELECT: &str = "SELECT r.*, t.name AS table_name, u.name AS created_by_name FROM reservations r
+const BOOKING_SELECT: &str =
+    "SELECT r.*, t.name AS table_name, u.name AS created_by_name FROM reservations r
      LEFT JOIN dining_tables t ON t.id = r.table_id LEFT JOIN users u ON u.id = r.created_by";
 
 impl Store {
@@ -56,7 +57,11 @@ impl Store {
 
     pub fn reservation(&self, id: i64) -> Result<Reservation> {
         self.db()
-            .query_row(&format!("{BOOKING_SELECT} WHERE r.id = ?1"), [id], map_booking)
+            .query_row(
+                &format!("{BOOKING_SELECT} WHERE r.id = ?1"),
+                [id],
+                map_booking,
+            )
             .optional()?
             .ok_or_else(|| Error::not_found("Booking not found"))
     }
@@ -65,8 +70,12 @@ impl Store {
     /// be late) to 3 hours ahead, not yet seated.
     pub(crate) fn bookings_for_floor(&self) -> Result<Vec<Reservation>> {
         let now = Local::now().naive_local();
-        let from = (now - Duration::minutes(HOLD_MINUTES)).format("%Y-%m-%dT%H:%M").to_string();
-        let to = (now + Duration::hours(3)).format("%Y-%m-%dT%H:%M").to_string();
+        let from = (now - Duration::minutes(HOLD_MINUTES))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string();
+        let to = (now + Duration::hours(3))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string();
         let db = self.db();
         let mut st = db.prepare(&format!(
             "{BOOKING_SELECT} WHERE r.status = 'booked' AND r.table_id IS NOT NULL AND r.at >= ?1 AND r.at <= ?2 ORDER BY r.at"
@@ -108,8 +117,12 @@ impl Store {
             if ok != Some(true) {
                 return Err(Error::not_found("Table not found"));
             }
-            let lo = (at - Duration::minutes(HOLD_MINUTES)).format("%Y-%m-%dT%H:%M").to_string();
-            let hi = (at + Duration::minutes(HOLD_MINUTES)).format("%Y-%m-%dT%H:%M").to_string();
+            let lo = (at - Duration::minutes(HOLD_MINUTES))
+                .format("%Y-%m-%dT%H:%M")
+                .to_string();
+            let hi = (at + Duration::minutes(HOLD_MINUTES))
+                .format("%Y-%m-%dT%H:%M")
+                .to_string();
             let clash = db
                 .query_row(
                     &format!(
@@ -151,10 +164,18 @@ impl Store {
         Self::audit(
             &db,
             a,
-            if r.id == 0 { "booking.add" } else { "booking.change" },
+            if r.id == 0 {
+                "booking.add"
+            } else {
+                "booking.change"
+            },
             format!("{name}, {} guests, {at_s}", r.guests),
         )?;
-        let out = db.query_row(&format!("{BOOKING_SELECT} WHERE r.id = ?1"), [id], map_booking)?;
+        let out = db.query_row(
+            &format!("{BOOKING_SELECT} WHERE r.id = ?1"),
+            [id],
+            map_booking,
+        )?;
         drop(db);
         self.emit("booking.updated", json!({ "booking": out }));
         Ok(out)
@@ -175,7 +196,11 @@ impl Store {
             params![status, id],
         )?;
         Self::audit(&db, a, "booking.status", format!("{} → {status}", r.name))?;
-        let out = db.query_row(&format!("{BOOKING_SELECT} WHERE r.id = ?1"), [id], map_booking)?;
+        let out = db.query_row(
+            &format!("{BOOKING_SELECT} WHERE r.id = ?1"),
+            [id],
+            map_booking,
+        )?;
         drop(db);
         self.emit("booking.updated", json!({ "booking": out }));
         Ok(out)
@@ -187,7 +212,9 @@ impl Store {
         self.require_bookings()?;
         let r = self.reservation(id)?;
         if r.status != "booked" {
-            return Err(Error::Conflict("This booking is not waiting to be seated".into()));
+            return Err(Error::Conflict(
+                "This booking is not waiting to be seated".into(),
+            ));
         }
         let table = table_id
             .or(r.table_id)
@@ -213,7 +240,12 @@ impl Store {
             "UPDATE reservations SET status = 'seated', order_id = ?1, table_id = ?2 WHERE id = ?3",
             params![order_id, table, id],
         )?;
-        Self::audit(&tx, a, "booking.seat", format!("{} ({} guests)", r.name, r.guests))?;
+        Self::audit(
+            &tx,
+            a,
+            "booking.seat",
+            format!("{} ({} guests)", r.name, r.guests),
+        )?;
         tx.commit()?;
         let order = Self::load_order(&db, order_id)?;
         drop(db);

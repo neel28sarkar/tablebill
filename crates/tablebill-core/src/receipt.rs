@@ -426,7 +426,11 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
                 let mode = bill.payment_mode.clone().unwrap_or_default();
                 let mut line = format!("PAID - {}", mode_label(&mode).to_uppercase());
                 if mode == "online" && !bill.source.is_empty() {
-                    line = format!("PAID ONLINE - {} #{}", bill.source.to_uppercase(), bill.source_ref);
+                    line = format!(
+                        "PAID ONLINE - {} #{}",
+                        bill.source.to_uppercase(),
+                        bill.source_ref
+                    );
                 }
                 b.push(text(line, Align::Center, true, false));
             }
@@ -704,7 +708,10 @@ pub fn report(s: &Settings, r: &SalesReport, title: &str) -> Receipt {
         b.push(Block::Rule { ch: '-' });
         b.push(text("Online orders", Align::Left, true, false));
         for o in &r.by_source {
-            b.push(row(format!("{} ({})", o.source, o.bills), money::format(o.amount)));
+            b.push(row(
+                format!("{} ({})", o.source, o.bills),
+                money::format(o.amount),
+            ));
         }
     }
     if !r.items.is_empty() {
@@ -831,13 +838,22 @@ pub fn day_close(s: &Settings, d: &DaySummary) -> Receipt {
     b.push(Block::Rule { ch: '-' });
     b.push(text("Where it came from", Align::Left, true, false));
     if r.dine_in_bills > 0 {
-        b.push(row(format!("Dine-in ({})", r.dine_in_bills), money::format(r.dine_in_total)));
+        b.push(row(
+            format!("Dine-in ({})", r.dine_in_bills),
+            money::format(r.dine_in_total),
+        ));
     }
     if r.takeaway_bills > 0 {
-        b.push(row(format!("Takeaway ({})", r.takeaway_bills), money::format(r.takeaway_total)));
+        b.push(row(
+            format!("Takeaway ({})", r.takeaway_bills),
+            money::format(r.takeaway_total),
+        ));
     }
     for o in &r.by_source {
-        b.push(row(format!("{} ({})", o.source, o.bills), money::format(o.amount)));
+        b.push(row(
+            format!("{} ({})", o.source, o.bills),
+            money::format(o.amount),
+        ));
         if o.commission > 0 {
             b.push(row(
                 "  less commission (est.)",
@@ -861,7 +877,11 @@ pub fn day_close(s: &Settings, d: &DaySummary) -> Receipt {
     }
     if r.split_payments > 0 {
         b.push(text(
-            format!("({} bills paid in parts)", r.split_payments),
+            format!(
+                "({} bill{} paid in parts)",
+                r.split_payments,
+                if r.split_payments == 1 { "" } else { "s" }
+            ),
             Align::Left,
             false,
             false,
@@ -948,7 +968,10 @@ pub fn day_close(s: &Settings, d: &DaySummary) -> Receipt {
     if !r.addons.is_empty() {
         b.push(text("Extras", Align::Left, true, false));
         for x in &r.addons {
-            b.push(row(format!("{} x {}", x.qty, x.name), money::format(x.amount)));
+            b.push(row(
+                format!("{} x {}", x.qty, x.name),
+                money::format(x.amount),
+            ));
         }
     }
     if !r.cancelled.is_empty() {

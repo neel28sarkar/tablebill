@@ -902,7 +902,11 @@ struct OnlineReq {
 }
 async fn new_online_order(u: User, Json(b): Json<OnlineReq>) -> R<Order> {
     Ok(Json(
-        run(move || u.store.new_online_order(&u.actor, &b.platform, &b.order_ref)).await?,
+        run(move || {
+            u.store
+                .new_online_order(&u.actor, &b.platform, &b.order_ref)
+        })
+        .await?,
     ))
 }
 #[derive(Deserialize)]
@@ -1224,7 +1228,14 @@ async fn day_print(u: User, Query(q): Query<DayQ>) -> R<PrintOutcome> {
     let st = u.store.clone();
     let r = run(move || st.day_receipt(&day)).await?;
     Ok(Json(
-        printing::print(&s, s.printing.bill_printer.clone(), r, 1, "TableBill day closing").await,
+        printing::print(
+            &s,
+            s.printing.bill_printer.clone(),
+            r,
+            1,
+            "TableBill day closing",
+        )
+        .await,
     ))
 }
 
@@ -1237,7 +1248,9 @@ async fn list_bookings(u: User, Query(q): Query<DayQ>) -> R<Vec<Reservation>> {
     Ok(Json(run(move || u.store.reservations(&day)).await?))
 }
 async fn save_booking(u: User, Json(r): Json<Reservation>) -> R<Reservation> {
-    Ok(Json(run(move || u.store.save_reservation(&u.actor, &r)).await?))
+    Ok(Json(
+        run(move || u.store.save_reservation(&u.actor, &r)).await?,
+    ))
 }
 #[derive(Deserialize)]
 struct BookingStatusReq {

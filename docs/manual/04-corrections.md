@@ -5,7 +5,7 @@ Mistakes happen — a wrong item, a service charge the guest refused, a missed d
 | Situation | Use | What happens |
 |---|---|---|
 | Wrong charge, bill not yet sent to accounting | **Revise bill** | The printed copy is kept unchanged and marked *replaced*. A new copy prints as **Rev 1** with the reason. |
-| Money must be given back after the bill went to accounting | **Credit note** | A separate document **CN/26-27/0001** is made and printed for the customer's signature. The bill stays as it was. |
+| Money must be given back after the bill went to accounting | **Credit note** | A separate document **CN/202612/0001** is made and printed for the customer's signature. The bill stays as it was. |
 | The bill should not exist at all | **Cancel bill** | Owner only, with a reason. It stays in the records, marked cancelled, and is left out of sales. |
 
 ## Revise a bill

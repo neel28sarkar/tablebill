@@ -31,6 +31,60 @@
   let reason = $state('');
   let upiRef = $state('');
 
+  // Split payment: several parts (e.g. cash + UPI) that add up to the bill.
+  const MODES = [
+    ['cash', 'Cash'],
+    ['upi', 'UPI'],
+    ['card', 'Card'],
+    ['online', 'Online'],
+    ['other', 'Other'],
+  ];
+  let split = $state<{ mode: string; amount: string; reference: string }[] | null>(null);
+  let people = $state(2);
+  const splitPaid = $derived(split ? split.reduce((a, p) => a + (toPaise(p.amount || '0') ?? 0), 0) : 0);
+  const splitLeft = $derived(bill.total - splitPaid);
+  function openSplit() {
+    people = 2;
+    split = [
+      { mode: 'cash', amount: '', reference: '' },
+      { mode: 'upi', amount: '', reference: '' },
+    ];
+  }
+  /** Share the bill equally; the last person pays any odd paise. */
+  function equally(n: number) {
+    n = Math.max(2, Math.min(10, n));
+    const each = Math.floor(bill.total / n / 100) * 100;
+    split = Array.from({ length: n }, (_, i) => ({
+      mode: split?.[i]?.mode || (i % 2 ? 'upi' : 'cash'),
+      amount: ((i === n - 1 ? bill.total - each * (n - 1) : each) / 100).toFixed(2),
+      reference: '',
+    }));
+  }
+  function fillLast() {
+    if (!split || !split.length) return;
+    const others = split.slice(0, -1).reduce((a, p) => a + (toPaise(p.amount || '0') ?? 0), 0);
+    split[split.length - 1].amount = (Math.max(0, bill.total - others) / 100).toFixed(2);
+  }
+  const paySplit = () =>
+    act('pay', async () => {
+      const parts = split!
+        .filter((p) => (toPaise(p.amount || '0') ?? 0) > 0)
+        .map((p) => ({ mode: p.mode, amount: toPaise(p.amount)!, reference: p.reference }));
+      bill = await api.post(`/bills/${bill.id}/pay-split`, { parts });
+      toast(`Bill ${bill.number} paid in ${parts.length} parts`, 'ok');
+      split = null;
+      onchange?.();
+    });
+  const modeName = (m: string) => MODES.find((x) => x[0] === m)?.[1] || m;
+  const paidText = $derived(
+    (bill.payments || []).length > 1
+      ? bill.payments.map((p: any) => `${modeName(p.mode)} ${rupees(p.amount)}`).join(' + ')
+      : modeName(bill.payment_mode || '') + (bill.payment_ref ? ' · ' + bill.payment_ref : ''),
+  );
+  const place = $derived(
+    bill.source ? bill.table_name : bill.order_kind === 'takeaway' ? bill.table_name : 'Table ' + bill.table_name,
+  );
+
   $effect(() => {
     upi = null;
     if (bill?.status === 'unpaid' && app.settings?.upi?.enabled && app.settings?.upi?.vpa) {
@@ -132,10 +186,10 @@
 
 <div class="stack">
   <div class="total-card">
-    <div class="small muted">Bill {bill.number}{bill.revision ? ` (Rev ${bill.revision})` : ''} · Table {bill.table_name}</div>
+    <div class="small muted">Bill {bill.number}{bill.revision ? ` (Rev ${bill.revision})` : ''} · {place}{bill.split_part ? ` · split bill ${bill.split_part}` : ''}</div>
     <div class="total num">{rupees(bill.total)}</div>
     {#if bill.status === 'paid'}
-      <span class="badge ok"><Icon name="check" size={14} />Paid · {bill.payment_mode?.toUpperCase()}{bill.payment_ref ? ' · ' + bill.payment_ref : ''}</span>
+      <span class="badge ok"><Icon name="check" size={14} />Paid · {paidText}</span>
     {:else if bill.status === 'cancelled'}
       <span class="badge danger">Cancelled · {bill.cancel_reason}</span>
     {:else}
@@ -160,11 +214,17 @@
       </div>
     {/if}
     <div class="section-title" style="margin-top:4px">Payment received by</div>
+    {#if bill.source}
+      <button class="btn primary big" disabled={!!busy} title="The customer paid {bill.source} in the app" onclick={() => pay('online', `${bill.source} #${bill.source_ref}`)}><Icon name="check" />Paid online to {bill.source}</button>
+    {/if}
     <div class="paygrid">
       <button class="btn big" disabled={!!busy} onclick={() => pay('cash')}><Icon name="cash" />Cash</button>
       <button class="btn big" disabled={!!busy} onclick={() => (ask = 'upiref')}><Icon name="upi" />UPI</button>
       <button class="btn big" disabled={!!busy} onclick={() => pay('card')}><Icon name="card" />Card</button>
     </div>
+    {#if app.settings?.features?.split_bills !== false && bill.total > 0}
+      <button class="btn" disabled={!!busy} title="Part cash, part UPI — or each guest pays a share" onclick={openSplit}><Icon name="split" />Split payment</button>
+    {/if}
   {/if}
 
   {#if info?.credit_notes?.length}
@@ -224,7 +284,45 @@
   </Dialog>
 {/if}
 
-{#if ask === 'upiref'}
+{#if split}
+  <Dialog title="Split payment · {rupees(bill.total)}" onclose={() => (split = null)}>
+    <div class="stack">
+      <div class="row wrap">
+        <span class="muted">Split equally between</span>
+        <div class="qty">
+          <button class="step" onclick={() => (people = Math.max(2, people - 1))} aria-label="Fewer"><Icon name="minus" size={15} /></button>
+          <span class="num">{people}</span>
+          <button class="step" onclick={() => (people = Math.min(10, people + 1))} aria-label="More"><Icon name="plus" size={15} /></button>
+        </div>
+        <button class="btn" onclick={() => equally(people)}>Share equally</button>
+      </div>
+      {#each split as p, i}
+        <div class="part">
+          <select class="field" bind:value={p.mode} aria-label="Paid by">
+            {#each MODES as m}<option value={m[0]}>{m[1]}</option>{/each}
+          </select>
+          <input class="field num" inputmode="decimal" placeholder="₹" bind:value={p.amount} aria-label="Amount" />
+          {#if p.mode === 'upi' || p.mode === 'card'}
+            <input class="field mono" placeholder="Ref (optional)" bind:value={p.reference} maxlength="40" />
+          {:else}<span></span>{/if}
+          <button class="btn ghost icon" title="Remove this part" disabled={split.length <= 1} onclick={() => split!.splice(i, 1)}><Icon name="cancel" size={16} /></button>
+        </div>
+      {/each}
+      <div class="row wrap">
+        <button class="btn" disabled={split.length >= 10} onclick={() => split!.push({ mode: 'cash', amount: '', reference: '' })}><Icon name="plus" />Add a part</button>
+        <button class="btn" onclick={fillLast} title="Put what is left in the last part">Fill the rest</button>
+        <span class="spacer"></span>
+        <b class="num" style="color:{splitLeft === 0 ? 'var(--ok)' : 'var(--warn)'}">
+          {splitLeft === 0 ? 'Adds up ✓' : splitLeft > 0 ? `${rupees(splitLeft)} left` : `${rupees(-splitLeft)} too much`}
+        </b>
+      </div>
+    </div>
+    {#snippet footer()}
+      <button class="btn" onclick={() => (split = null)}>Back</button>
+      <button class="btn primary" disabled={!!busy || splitLeft !== 0} onclick={paySplit}>Mark paid</button>
+    {/snippet}
+  </Dialog>
+{:else if ask === 'upiref'}
   <Dialog title="UPI payment" onclose={() => (ask = '')}>
     <p class="muted">Check the payment arrived in your UPI app, then mark it paid. The reference (UTR) is optional.</p>
     <label class="lbl"><span>UPI reference / UTR (optional)</span><input class="field mono" bind:value={upiRef} maxlength="40" /></label>
@@ -305,6 +403,36 @@
   .warnnote {
     background: var(--warn-bg);
     color: var(--warn);
+  }
+  .part {
+    display: grid;
+    grid-template-columns: 110px 1fr 1fr auto;
+    gap: 6px;
+    align-items: center;
+  }
+  .qty {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--surface-2);
+    border-radius: 999px;
+    padding: 2px;
+  }
+  .qty .num {
+    min-width: 26px;
+    text-align: center;
+    font-weight: 600;
+  }
+  .step {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: none;
+    background: var(--surface);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    box-shadow: var(--shadow-card);
   }
   .paygrid {
     display: grid;

@@ -59,6 +59,7 @@
     }
   }
   const maxItem = $derived(rep?.items?.[0]?.amount || 1);
+  const maxHour = $derived(Math.max(1, ...(rep?.by_hour || []).map((h: any) => h.amount)));
 
   // ---------- accounting (Tally) ----------
   let acc = $state<any>(null);
@@ -194,9 +195,12 @@
           {/if}
           {#if rep.round_off}<div class="item"><span class="grow">Round off</span><span class="num">{rupees(rep.round_off)}</span></div>{/if}
           <div class="item"><b class="grow">Net sales</b><b class="num">{rupees(rep.total)}</b></div>
-          {#if rep.takeaway_bills}
-            <div class="item"><span class="grow">of which takeaway <span class="faint">({rep.takeaway_bills})</span></span><span class="num">{rupees(rep.takeaway_total)}</span></div>
-            <div class="item"><span class="grow">of which dine-in <span class="faint">({rep.bills - rep.takeaway_bills})</span></span><span class="num">{rupees(rep.total - rep.takeaway_total)}</span></div>
+          {#if rep.takeaway_bills || rep.by_source?.length}
+            {#if rep.dine_in_bills}<div class="item"><span class="grow">of which dine-in <span class="faint">({rep.dine_in_bills})</span></span><span class="num">{rupees(rep.dine_in_total)}</span></div>{/if}
+            {#if rep.takeaway_bills}<div class="item"><span class="grow">of which takeaway <span class="faint">({rep.takeaway_bills})</span></span><span class="num">{rupees(rep.takeaway_total)}</span></div>{/if}
+            {#each rep.by_source || [] as o}
+              <div class="item"><span class="grow">of which {o.source} <span class="faint">({o.bills})</span>{#if o.commission}<br /><span class="small muted">commission about {rupees(o.commission)}, you keep about {rupees(o.amount - o.commission)}</span>{/if}</span><span class="num">{rupees(o.amount)}</span></div>
+            {/each}
           {/if}
           {#if rep.credit_notes}
             <div class="item"><span class="grow">Credit notes <span class="faint">({rep.credit_notes})</span></span><span class="num">−{rupees(rep.credit_note_total)}</span></div>
@@ -213,7 +217,19 @@
           {/each}
           {#if rep.unpaid_bills}<div class="item"><span class="grow">Not paid <span class="faint">({rep.unpaid_bills})</span></span><span class="num">{rupees(rep.unpaid_amount)}</span></div>{/if}
           {#if !rep.by_mode.length && !rep.unpaid_bills}<div class="item muted">No payments</div>{/if}
+          {#if rep.split_payments}<div class="item small muted">{rep.split_payments} bill{rep.split_payments === 1 ? '' : 's'} paid in parts (each part counted under its mode)</div>{/if}
         </div>
+        {#if rep.by_hour?.length > 1}
+          <h3 class="pad">By hour</h3>
+          <div class="list">
+            {#each rep.by_hour as h}
+              <div class="item bar-item">
+                <div class="bar" style="width:{Math.max(2, (h.amount / maxHour) * 100)}%"></div>
+                <span class="grow">{((h.hour + 11) % 12) + 1}{h.hour < 12 ? ' am' : ' pm'}</span><span class="muted num">{h.bills} bills</span><span class="num amt">{rupees(h.amount)}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
         {#if rep.cancelled.length}
           <h3 class="pad">Cancelled bills</h3>
           <div class="list">
@@ -236,6 +252,14 @@
             <div class="item muted">Nothing sold in this period</div>
           {/each}
         </div>
+        {#if rep.addons?.length}
+          <h3 class="pad">Extras sold</h3>
+          <div class="list">
+            {#each rep.addons as x}
+              <div class="item"><span class="grow">{x.name}</span><span class="muted num">× {x.qty}</span><span class="num amt">{rupees(x.amount)}</span></div>
+            {/each}
+          </div>
+        {/if}
       </div>
     </div>
   {/if}

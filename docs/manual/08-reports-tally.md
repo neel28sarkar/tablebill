@@ -1,4 +1,23 @@
-# 8. Reports and Tally
+# 8. Reports, day closing and Tally
+
+## Day closing
+
+Press **Close day** in the menu on the left. It shows the whole day at a glance:
+
+![Day closing](img/32-day-closing.jpg)
+
+- **Total sales** for the day, the number of bills, the average bill and the first and last bill numbers.
+- **How it was paid** — Cash, UPI, Card, Online (a split payment counts each part under its own mode).
+- **Where it came from** — dine-in, takeaway and each online app, with its commission.
+- **Cash drawer** — the opening cash, cash sales, money in and out (*Money out* for the milk bill, *Money in* for change from the bank) and what **should be in the drawer**.
+- **Hour by hour**, **items sold** and **extras**.
+- Warnings if a table is still open or a bill is not marked paid.
+
+At the end of the day the owner presses **Close the day**, counts the cash and types the amount. TableBill shows whether the drawer is **short** or has **extra**, saves the closing, makes a backup and prints the **day-closing report** to sign. A late bill? **Reopen** the day (with a reason) and close it again. Earlier closings are listed at the bottom.
+
+![Day-closing report](img/33-day-report.jpg)
+
+If you are open past midnight, the business day starts at **4 am** (change it in Settings → Bill, tax & discounts → *Day closing*): a bill at 1 am counts towards the evening before. Don't want to count cash? Switch off *Count the cash drawer*.
 
 ## Sales reports
 

@@ -303,7 +303,9 @@ fn discounts_on_bill() {
     s.save_settings(&a, st).unwrap();
 
     let order = s.add_item(&a, t.id, pbm.id, "Full", 2, "", &[]).unwrap();
-    let order = s.add_item(&a, t.id, chai.id, "", 3, "", &[]).unwrap_or(order);
+    let order = s
+        .add_item(&a, t.id, chai.id, "", 3, "", &[])
+        .unwrap_or(order);
     let pbm_line = order
         .lines
         .iter()
@@ -372,7 +374,12 @@ fn discounts_on_bill() {
     let fits = |t: &str, cols: usize| {
         t.lines().all(|l| {
             let small = l.contains("TableBill") || l.contains("github.io");
-            l.chars().count() <= if small { crate::receipt::small_columns(cols) } else { cols }
+            l.chars().count()
+                <= if small {
+                    crate::receipt::small_columns(cols)
+                } else {
+                    cols
+                }
         })
     };
     assert!(fits(&narrow, 32), "fits 58 mm");
@@ -583,7 +590,9 @@ fn takeaway_orders() {
     assert_ne!(o1.table_id, o2.table_id);
     // Takeaway slots are not tables.
     assert_eq!(s.tables(true).unwrap().len(), 3);
-    let o1 = s.add_item(&a, o1.table_id, chai.id, "", 2, "", &[]).unwrap();
+    let o1 = s
+        .add_item(&a, o1.table_id, chai.id, "", 2, "", &[])
+        .unwrap();
     let floor = s.floor().unwrap();
     assert_eq!(floor.iter().filter(|f| f.takeaway).count(), 2);
 
@@ -599,7 +608,8 @@ fn takeaway_orders() {
     assert_eq!(o3.table_id, o1.table_id);
     assert_eq!(o3.token, Some(3));
     // Guests decide to sit: move takeaway to a table → dine-in.
-    s.add_item(&a, o2.table_id, chai.id, "", 1, "", &[]).unwrap();
+    s.add_item(&a, o2.table_id, chai.id, "", 1, "", &[])
+        .unwrap();
     let moved = s.move_order(&a, o2.id, t.id).unwrap();
     assert_eq!(moved.kind, "dine_in");
     assert_eq!(moved.table_name, t.name);
@@ -634,7 +644,9 @@ fn kitchen_screen_and_devices() {
     s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
     s.send_kot(&a, o.id).unwrap().unwrap();
     let tk = s.new_takeaway(&a).unwrap();
-    let tk = s.add_item(&a, tk.table_id, chai.id, "", 3, "", &[]).unwrap();
+    let tk = s
+        .add_item(&a, tk.table_id, chai.id, "", 3, "", &[])
+        .unwrap();
     s.send_kot(&a, tk.id).unwrap().unwrap();
     let board = s.kitchen_board().unwrap();
     assert_eq!(board.len(), 3);
@@ -793,15 +805,32 @@ fn split_bill_by_items() {
     let (t, pbm, chai) = seed(&s, &a);
     s.add_item(&a, t.id, pbm.id, "Full", 2, "", &[]).unwrap();
     let o = s.add_item(&a, t.id, chai.id, "", 4, "", &[]).unwrap();
-    let pbm_line = o.lines.iter().find(|l| l.item_name.starts_with("Paneer")).unwrap().id;
-    let chai_line = o.lines.iter().find(|l| l.item_name == "Masala Chai").unwrap().id;
+    let pbm_line = o
+        .lines
+        .iter()
+        .find(|l| l.item_name.starts_with("Paneer"))
+        .unwrap()
+        .id;
+    let chai_line = o
+        .lines
+        .iter()
+        .find(|l| l.item_name == "Masala Chai")
+        .unwrap()
+        .id;
     // ₹40 off the 4 chais, shared across both bills.
-    s.set_line_discount(&a, chai_line, Discount::Amount(4_000)).unwrap();
+    s.set_line_discount(&a, chai_line, Discount::Amount(4_000))
+        .unwrap();
 
     let first = BillOptions {
         items: Some(vec![
-            SplitItem { line_id: pbm_line, qty: 1 },
-            SplitItem { line_id: chai_line, qty: 1 },
+            SplitItem {
+                line_id: pbm_line,
+                qty: 1,
+            },
+            SplitItem {
+                line_id: chai_line,
+                qty: 1,
+            },
         ]),
         ..Default::default()
     };
@@ -823,7 +852,10 @@ fn split_bill_by_items() {
     // Can't reduce below what's billed, nor bill more than is left.
     assert!(s.set_line_qty(&a, pbm_line, 0).is_err());
     let too_many = BillOptions {
-        items: Some(vec![SplitItem { line_id: pbm_line, qty: 2 }]),
+        items: Some(vec![SplitItem {
+            line_id: pbm_line,
+            qty: 2,
+        }]),
         ..Default::default()
     };
     assert!(s.create_bill(&a, o.id, &too_many).is_err());
@@ -866,7 +898,10 @@ fn split_payment() {
     // Paid once only.
     assert!(s.pay_split(&a, b.id, vec![part("card", 120_000)]).is_err());
     let text = plain_text(&s.bill_receipt(b.id, false).unwrap());
-    assert!(text.contains("Cash") && text.contains("500.00") && text.contains("700.00"), "{text}");
+    assert!(
+        text.contains("Cash") && text.contains("500.00") && text.contains("700.00"),
+        "{text}"
+    );
 
     let rep = s
         .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
@@ -919,13 +954,22 @@ fn extras_on_items() {
         .into_iter()
         .find(|c| c.name == "Mains")
         .unwrap();
-    cat.addons = vec![Addon { name: "Extra butter".into(), price: 3_000 }];
+    cat.addons = vec![Addon {
+        name: "Extra butter".into(),
+        price: 3_000,
+    }];
     s.save_category(&a, &cat).unwrap();
     let mut item = pbm.clone();
-    item.addons = vec![Addon { name: "Extra paneer".into(), price: 6_000 }];
+    item.addons = vec![Addon {
+        name: "Extra paneer".into(),
+        price: 6_000,
+    }];
     s.save_item(&a, &item).unwrap();
     // Twice the same name is refused.
-    item.addons.push(Addon { name: "extra paneer".into(), price: 1 });
+    item.addons.push(Addon {
+        name: "extra paneer".into(),
+        price: 1,
+    });
     assert!(s.save_item(&a, &item).is_err());
 
     let both = vec!["Extra paneer".to_string(), "Extra butter".to_string()];
@@ -936,8 +980,13 @@ fn extras_on_items() {
     let l = o.lines.iter().find(|l| !l.addons.is_empty()).unwrap();
     assert_eq!(l.qty, 2);
     assert_eq!(l.unit_price, 24_000 + 6_000 + 3_000);
-    assert_eq!(l.display_name(), "Paneer Butter Masala (Full) + Extra paneer, Extra butter");
-    assert!(s.add_item(&a, t.id, pbm.id, "Full", 1, "", &["Olives".into()]).is_err());
+    assert_eq!(
+        l.display_name(),
+        "Paneer Butter Masala (Full) + Extra paneer, Extra butter"
+    );
+    assert!(s
+        .add_item(&a, t.id, pbm.id, "Full", 1, "", &["Olives".into()])
+        .is_err());
 
     let k = s.send_kot(&a, o.id).unwrap().unwrap();
     let kt = plain_text(&k);
@@ -949,7 +998,11 @@ fn extras_on_items() {
     let rep = s
         .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
         .unwrap();
-    let x = rep.addons.iter().find(|x| x.name == "Extra paneer").unwrap();
+    let x = rep
+        .addons
+        .iter()
+        .find(|x| x.name == "Extra paneer")
+        .unwrap();
     assert_eq!((x.qty, x.amount), (2, 12_000));
 }
 
@@ -968,14 +1021,24 @@ fn online_orders() {
     let o = s.new_online_order(&a, "swiggy", "#1234").unwrap();
     assert_eq!(o.table_name, "Swiggy #1234");
     assert_eq!(o.source, "Swiggy");
-    assert!(s.new_online_order(&a, "Swiggy", "1234").is_err(), "no duplicates");
-    assert!(s.new_online_order(&a, "Uber Eats", "9").is_err(), "unknown platform");
+    assert!(
+        s.new_online_order(&a, "Swiggy", "1234").is_err(),
+        "no duplicates"
+    );
+    assert!(
+        s.new_online_order(&a, "Uber Eats", "9").is_err(),
+        "unknown platform"
+    );
     s.add_item(&a, o.table_id, chai.id, "", 2, "", &[]).unwrap();
     let fl = s.floor().unwrap();
-    assert!(fl.iter().any(|x| x.source == "Swiggy" && x.table.section == "Online"));
+    assert!(fl
+        .iter()
+        .any(|x| x.source == "Swiggy" && x.table.section == "Online"));
     let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
     assert_eq!(b.source, "Swiggy");
-    let b = s.mark_paid(&a, b.id, "online", Some("Swiggy #1234"), None, None).unwrap();
+    let b = s
+        .mark_paid(&a, b.id, "online", Some("Swiggy #1234"), None, None)
+        .unwrap();
     let text = plain_text(&s.bill_receipt(b.id, false).unwrap());
     assert!(text.contains("PAID ONLINE - SWIGGY #1234"), "{text}");
 
@@ -1028,8 +1091,16 @@ fn day_closing() {
         &a,
         b2.id,
         vec![
-            PaymentPart { mode: "cash".into(), amount: 4_000, reference: String::new() },
-            PaymentPart { mode: "upi".into(), amount: 6_000, reference: String::new() },
+            PaymentPart {
+                mode: "cash".into(),
+                amount: 4_000,
+                reference: String::new(),
+            },
+            PaymentPart {
+                mode: "upi".into(),
+                amount: 6_000,
+                reference: String::new(),
+            },
         ],
     )
     .unwrap();
@@ -1037,7 +1108,8 @@ fn day_closing() {
     s.cash_move(&a, "in", 5_000, "Change from bank").unwrap();
     assert!(s.cash_move(&a, "out", 100, "").is_err());
     // One table still open.
-    s.add_item(&a, table_n(&s, 1).id, chai.id, "", 1, "", &[]).unwrap();
+    s.add_item(&a, table_n(&s, 1).id, chai.id, "", 1, "", &[])
+        .unwrap();
 
     let d = s.day_summary(&day).unwrap();
     assert_eq!(d.sales.bills, 2);
@@ -1050,7 +1122,11 @@ fn day_closing() {
     assert_eq!(d.sales.last_bill, b2.number);
 
     // Staff can't close the day; the owner must count the cash.
-    let staff = Actor { user_id: None, name: "Ravi".into(), role: Role::Staff };
+    let staff = Actor {
+        user_id: None,
+        name: "Ravi".into(),
+        role: Role::Staff,
+    };
     assert!(s.close_day(&staff, &day, Some(0), "").is_err());
     assert!(s.close_day(&a, &day, None, "").is_err());
     let closed = s.close_day(&a, &day, Some(117_000), "₹10 short").unwrap();
@@ -1058,9 +1134,20 @@ fn day_closing() {
     assert_eq!(c.difference, -1_000);
     assert_eq!(c.total, 34_000);
     assert!(s.close_day(&a, &day, Some(1), "").is_err(), "closed once");
-    assert!(s.cash_move(&a, "in", 100, "late").is_err(), "no changes after closing");
+    assert!(
+        s.cash_move(&a, "in", 100, "late").is_err(),
+        "no changes after closing"
+    );
     let z = plain_text(&s.day_receipt(&day).unwrap());
-    for want in ["DAY CLOSING", "TOTAL SALES", "340.00", "SHORT", "-10.00", "Hour by hour", "STILL OPEN"] {
+    for want in [
+        "DAY CLOSING",
+        "TOTAL SALES",
+        "340.00",
+        "SHORT",
+        "-10.00",
+        "Hour by hour",
+        "STILL OPEN",
+    ] {
         assert!(z.contains(want), "{want} missing:\n{z}");
     }
     assert_eq!(s.day_closings(10).unwrap().len(), 1);
@@ -1110,7 +1197,10 @@ fn table_bookings() {
     // The floor shows the booking on the free table.
     let fl = s.floor().unwrap();
     let tile = fl.iter().find(|x| x.table.id == t.id).unwrap();
-    assert_eq!(tile.booking.as_ref().map(|b| b.name.as_str()), Some("Sharma"));
+    assert_eq!(
+        tile.booking.as_ref().map(|b| b.name.as_str()),
+        Some("Sharma")
+    );
     assert_eq!(s.reservations(&soon[..10]).unwrap().len(), 1);
     // Seat them: the table opens with 4 guests.
     let o = s.seat_reservation(&a, saved.id, None).unwrap();
@@ -1120,5 +1210,10 @@ fn table_bookings() {
     // Cancel another.
     r.table_id = None;
     let other = s.save_reservation(&a, &r).unwrap();
-    assert_eq!(s.set_reservation_status(&a, other.id, "no_show").unwrap().status, "no_show");
+    assert_eq!(
+        s.set_reservation_status(&a, other.id, "no_show")
+            .unwrap()
+            .status,
+        "no_show"
+    );
 }

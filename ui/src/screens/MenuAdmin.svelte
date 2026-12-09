@@ -6,6 +6,7 @@
   import Icon from '../components/Icon.svelte';
   import Dialog from '../components/Dialog.svelte';
   import Switch from '../components/Switch.svelte';
+  import AddonsEditor from '../components/AddonsEditor.svelte';
 
   let categories = $state<any[]>([]);
   let items = $state<any[]>([]);
@@ -34,6 +35,17 @@
   );
   const catName = (id: number | null) => categories.find((c) => c.id === id)?.name || '—';
 
+  const addonsIn = (list: any[] = []) => list.map((a) => ({ name: a.name, price: fromPaise(a.price) }));
+  /** Rows → [{name, price}] in paise; null if a price is wrong. */
+  function addonsOut(list: any[]): any[] | null {
+    const out = [];
+    for (const a of list.filter((a) => a.name.trim() || a.price !== '')) {
+      const price = toPaise(a.price || '0');
+      if (price === null || !a.name.trim()) return null;
+      out.push({ name: a.name.trim(), price });
+    }
+    return out;
+  }
   function newItem() {
     edit = {
       id: 0,
@@ -44,19 +56,22 @@
       active: true,
       sort: 0,
       portions: [{ name: '', price: '' }],
+      addons: [],
     };
   }
   function editItem(i: any) {
-    edit = { ...i, portions: i.portions.map((p: any) => ({ name: p.name, price: fromPaise(p.price) })) };
+    edit = { ...i, portions: i.portions.map((p: any) => ({ name: p.name, price: fromPaise(p.price) })), addons: addonsIn(i.addons) };
   }
   async function saveItem() {
     const portions = edit.portions
       .filter((p: any) => p.name || p.price !== '')
       .map((p: any) => ({ name: p.name.trim(), price: toPaise(p.price) }));
     if (!portions.length || portions.some((p: any) => p.price === null)) return toast('Check the prices', 'error');
+    const addons = addonsOut(edit.addons || []);
+    if (addons === null) return toast('Each extra needs a name and a price', 'error');
     busy = true;
     try {
-      await api.post('/menu', { ...edit, portions, veg: edit.veg === '' ? null : edit.veg });
+      await api.post('/menu', { ...edit, portions, addons, veg: edit.veg === '' ? null : edit.veg });
       edit = null;
       toast('Saved', 'ok');
       load();
@@ -77,8 +92,10 @@
     }
   }
   async function saveCat() {
+    const addons = addonsOut(catEdit.addons || []);
+    if (addons === null) return toast('Each extra needs a name and a price', 'error');
     try {
-      await api.post('/categories', catEdit);
+      await api.post('/categories', { ...catEdit, addons });
       catEdit = null;
       load();
     } catch (e) {
@@ -119,13 +136,13 @@
 <div class="layout">
   <aside class="cats" data-tour="menu-categories">
     <div class="row" style="padding:0 8px 8px"><h3 class="grow">Categories</h3>
-      <button class="btn ghost icon" title="Add category" onclick={() => (catEdit = { id: 0, name: '', sort: categories.length, active: true })}><Icon name="plus" /></button>
+      <button class="btn ghost icon" title="Add category" onclick={() => (catEdit = { id: 0, name: '', sort: categories.length, active: true, addons: [] })}><Icon name="plus" /></button>
     </div>
     <button class="cat" class:on={cat === 'all'} onclick={() => (cat = 'all')}>All items <span class="faint">{items.length}</span></button>
     {#each categories as c (c.id)}
       <div class="cat-row">
         <button class="cat" class:on={cat === c.id} onclick={() => (cat = c.id)}>{c.name} <span class="faint">{items.filter((i) => i.category_id === c.id).length}</span></button>
-        <button class="btn ghost icon edit" title="Rename" onclick={() => (catEdit = { ...c })}><Icon name="edit" size={15} /></button>
+        <button class="btn ghost icon edit" title="Rename, or set extras for the whole category" onclick={() => (catEdit = { ...c, addons: addonsIn(c.addons) })}><Icon name="edit" size={15} /></button>
       </div>
     {/each}
   </aside>
@@ -199,6 +216,7 @@
           edit.portions.push({ name: edit.portions.length === 1 ? 'Full' : '', price: '' });
         }}><Icon name="plus" />Add portion (Half / Full, Small / Large…)</button>
       </div>
+      <AddonsEditor bind:list={edit.addons} hint="Shown as tick-boxes when this item is added to an order. Extras set on the category are offered too." />
       <Switch bind:checked={edit.active} label="Show on the menu" />
     </div>
     {#snippet footer()}
@@ -210,8 +228,11 @@
 {/if}
 
 {#if catEdit}
-  <Dialog title={catEdit.id ? 'Rename category' : 'New category'} onclose={() => (catEdit = null)}>
-    <label class="lbl"><span>Name</span><input class="field" bind:value={catEdit.name} placeholder="e.g. Starters" /></label>
+  <Dialog title={catEdit.id ? 'Edit category' : 'New category'} onclose={() => (catEdit = null)}>
+    <div class="stack">
+      <label class="lbl"><span>Name</span><input class="field" bind:value={catEdit.name} placeholder="e.g. Starters" /></label>
+      <AddonsEditor bind:list={catEdit.addons} hint="Offered on every item in this category, e.g. Extra cheese on all pizzas." />
+    </div>
     {#snippet footer()}
       {#if catEdit.id}<button class="btn danger" onclick={removeCat}>Delete</button><span class="spacer"></span>{/if}
       <button class="btn" onclick={() => (catEdit = null)}>Cancel</button>

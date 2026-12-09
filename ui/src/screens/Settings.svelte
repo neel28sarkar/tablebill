@@ -42,6 +42,18 @@
   let gstPct = $state(bpLabel(app.settings.features.gst_rate_bp));
   let scPct = $state(bpLabel(app.settings.features.service_charge_bp));
 
+  // Example bill number for the current numbering settings.
+  const numExample = $derived.by(() => {
+    const now = new Date();
+    const n = s.numbering;
+    let series = '';
+    if (n.style === 'monthly') series = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}/`;
+    else if (n.style === 'financial_year') {
+      const y = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+      series = `${String(y % 100).padStart(2, '0')}-${String((y + 1) % 100).padStart(2, '0')}/`;
+    }
+    return `${n.prefix || ''}${series}${'1'.padStart(Math.min(8, Math.max(1, n.digits || 4)), '0')}`;
+  });
   async function save() {
     saving = true;
     try {
@@ -427,6 +439,38 @@
       <div class="card pad stack">
         <Switch bind:checked={s.features.dine_in_enabled} label="Tables (dine-in)" hint="Switch off for a counter-only café with no tables." />
         <Switch bind:checked={s.features.takeaway_enabled} label="Takeaway" hint="Orders with no table — each gets a token number for the day (Takeaway #12). No service charge by default." />
+        <Switch bind:checked={s.features.split_bills} label="Split bills and payments" hint="Bill some items of a table now and the rest later, or take one bill in parts (cash + UPI, or each guest pays a share)." />
+        <Switch bind:checked={s.features.merge_tables} label="Merge tables" hint="Bring another table's order onto this table (a group joins up). The other table is freed." />
+        <Switch bind:checked={s.features.reservations} label="Table bookings" hint="Note who is coming when, hold their table, and seat them in one tap when they arrive." />
+        <Switch bind:checked={s.features.online_orders} label="Online orders (Swiggy, Zomato…)" hint="Type in orders from the partner apps with their order number; reports show each app's sales and commission." />
+        {#if s.features.online_orders}
+          <div class="lbl">
+            <span>Apps you take orders from</span>
+            {#each s.features.online_platforms as pl, i}
+              <div class="row">
+                <input class="field" style="flex:1" bind:value={pl.name} maxlength="20" placeholder="e.g. Swiggy" />
+                <label class="row small" style="gap:4px" title="Commission the app takes, for the report">
+                  <input class="field num" style="width:70px" inputmode="decimal" value={bpLabel(pl.commission_bp)} oninput={(e) => (pl.commission_bp = toBp((e.currentTarget as HTMLInputElement).value || '0') ?? pl.commission_bp)} />%
+                </label>
+                <Switch bind:checked={pl.active} label="" />
+                <button class="btn ghost icon" title="Remove" onclick={() => s.features.online_platforms.splice(i, 1)}><Icon name="close" /></button>
+              </div>
+            {/each}
+            <button class="btn ghost" style="align-self:flex-start" disabled={s.features.online_platforms.length >= 10} onclick={() => s.features.online_platforms.push({ name: '', commission_bp: 0, active: true })}><Icon name="plus" />Add an app</button>
+            <span class="hint">Commission % is used only to estimate what the app keeps, in reports. Swiggy and Zomato share their order systems only with approved partners, so orders are typed in here — or sent in automatically by a connector (Settings → Extensions, see the guide).</span>
+          </div>
+        {/if}
+      </div>
+      <div class="section-title">Day closing</div>
+      <div class="card pad stack">
+        <Switch bind:checked={s.features.cash_drawer} label="Count the cash drawer" hint="Enter the opening cash and money taken out during the day; when closing, count the drawer and TableBill shows if it is short or extra." />
+        <label class="lbl">
+          <span>The business day starts at</span>
+          <select class="field" style="max-width:200px" bind:value={s.features.day_starts_hour}>
+            {#each Array.from({ length: 12 }, (_, h) => h) as h}<option value={h}>{h === 0 ? 'Midnight' : `${h}:00 am`}</option>{/each}
+          </select>
+          <span class="hint">If you are open past midnight, bills before this hour count towards the evening before. 4 am suits most places.</span>
+        </label>
       </div>
       <div class="section-title">Other</div>
       <div class="card pad stack">
@@ -446,7 +490,15 @@
           <label class="lbl"><span>Prefix (optional)</span><input class="field mono" maxlength="6" bind:value={s.numbering.prefix} placeholder="e.g. CP/" /></label>
           <label class="lbl"><span>Digits</span><input class="field" type="number" min="1" max="8" bind:value={s.numbering.digits} /></label>
         </div>
-        <Switch bind:checked={s.numbering.financial_year} label="Start again every financial year (1 April)" hint="Bills look like 26-27/0001" />
+        <div class="lbl">
+          <span>Count from 1 again</span>
+          <div class="seg">
+            <button class:on={s.numbering.style === 'monthly'} onclick={() => (s.numbering.style = 'monthly')}>Every month</button>
+            <button class:on={s.numbering.style === 'financial_year'} onclick={() => (s.numbering.style = 'financial_year')}>Every 1 April</button>
+            <button class:on={s.numbering.style === 'running'} onclick={() => (s.numbering.style = 'running')}>Never</button>
+          </div>
+        </div>
+        <span class="hint">Bills look like <b class="mono">{numExample}</b> ({numExample.length} characters{numExample.length > 16 ? ' — too long: GST allows 16' : ''}). Each number is used once, so a monthly count is fine for GST.</span>
       </div>
     {:else if current === 'payments'}
       <h2>UPI payments</h2>
@@ -554,6 +606,7 @@
         {#if s.features.kot_enabled}<Switch bind:checked={s.printing.kitchen_same_as_bill} label="Kitchen tickets on the bill printer" />{/if}
         <Switch bind:checked={s.printing.print_qr} label="Print UPI QR on bills" />
         <Switch bind:checked={s.printing.preview_before_print} label="Show a preview before printing" hint="See the bill or report on screen first, then press Print. Kitchen tickets always print straight away." />
+        <Switch bind:checked={s.printing.show_branding} label="Small “Billing by TableBill” line at the end of bills" hint="One line of small print that helps other restaurants find this free app. Switch off to leave it out." />
         <Switch bind:checked={s.printing.cut_paper} label="Cut the paper after printing" />
         <div class="grid2">
           <label class="lbl"><span>Copies of each bill</span><input class="field" type="number" min="1" max="5" bind:value={s.printing.bill_copies} /></label>
@@ -589,7 +642,7 @@
       <div class="section-title">Ledger names (must match Tally exactly)</div>
       <div class="card pad">
         <div class="grid2">
-          {#each [['sales', 'Sales', 'Under Sales Accounts'], ['cgst', 'Output CGST', 'Duties & Taxes'], ['sgst', 'Output SGST', 'Duties & Taxes'], ['service_charge', 'Service charge', 'Income'], ['discount', 'Discount', 'Expense · leave empty to net it off sales'], ['round_off', 'Round off', 'Indirect expense/income'], ['cash', 'Cash payments', 'Cash-in-hand'], ['upi', 'UPI payments', 'Usually your bank account'], ['card', 'Card payments', 'Bank / card settlement'], ['other', 'Other payments', ''], ['unpaid', 'Not paid yet', 'Sundry debtors']] as [k, label, hint]}
+          {#each [['sales', 'Sales', 'Under Sales Accounts'], ['cgst', 'Output CGST', 'Duties & Taxes'], ['sgst', 'Output SGST', 'Duties & Taxes'], ['service_charge', 'Service charge', 'Income'], ['discount', 'Discount', 'Expense · leave empty to net it off sales'], ['round_off', 'Round off', 'Indirect expense/income'], ['cash', 'Cash payments', 'Cash-in-hand'], ['upi', 'UPI payments', 'Usually your bank account'], ['card', 'Card payments', 'Bank / card settlement'], ['online', 'Online orders (paid to the app)', 'Swiggy / Zomato receivable'], ['other', 'Other payments', ''], ['unpaid', 'Not paid yet', 'Sundry debtors']] as [k, label, hint]}
             <label class="lbl"><span>{label}</span><input class="field" bind:value={s.tally.ledgers[k]} />{#if hint}<span class="hint">{hint}</span>{/if}</label>
           {/each}
         </div>

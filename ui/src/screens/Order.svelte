@@ -27,7 +27,12 @@
   let doneBill = $state<any>(null);
   let custom = $state<{ name: string; price: string; qty: number } | null>(null);
   let moving = $state(false);
+  let merging = $state<any[] | null>(null);
   let voiding = $state<string | null>(null);
+  // Item with portions and/or extras to choose.
+  let chooser = $state<{ item: any; portion: string; addons: string[] } | null>(null);
+  // A bill made from part of the order: stay on the table afterwards.
+  let stayAfterBill = $state(false);
 
   const found = $derived(tables.find((t) => t.id === tableId));
   const takeaway = $derived(order?.kind === 'takeaway' || (!found && tables.length > 0));
@@ -35,7 +40,9 @@
   const f = $derived(app.settings?.features || {});
   const pendingKot = $derived(order ? order.lines.filter((l: any) => l.qty !== l.kot_qty).length : 0);
   const lines = $derived(order ? order.lines.filter((l: any) => l.qty > 0) : []);
-  const itemCount = $derived(lines.reduce((a: number, l: any) => a + l.qty, 0));
+  const openLines = $derived(lines.filter((l: any) => l.qty > (l.billed_qty || 0)));
+  const itemCount = $derived(openLines.reduce((a: number, l: any) => a + l.qty - (l.billed_qty || 0), 0));
+  const online = $derived(!!order?.source);
 
   onMount(async () => {
     try {
@@ -88,13 +95,31 @@
     }
   }
 
+  /** Extras offered with an item: its own, then its category's. */
+  function extrasFor(item: any): any[] {
+    const out = [...(item.addons || [])];
+    const c = categories.find((c) => c.id === item.category_id);
+    for (const a of c?.addons || []) {
+      if (!out.some((o) => o.name.toLowerCase() === a.name.toLowerCase())) out.push(a);
+    }
+    return out;
+  }
   function pick(item: any) {
-    if (item.portions.length > 1) portionFor = item;
+    if (extrasFor(item).length) {
+      chooser = { item, portion: item.portions.length > 1 ? '' : item.portions[0]?.name || '', addons: [] };
+    } else if (item.portions.length > 1) portionFor = item;
     else add(item, item.portions[0]?.name || '');
   }
-  async function add(item: any, portion: string) {
+  const chooserPrice = $derived.by(() => {
+    if (!chooser) return 0;
+    const p = chooser.item.portions.find((p: any) => p.name === chooser!.portion) || chooser.item.portions[0];
+    const extras = extrasFor(chooser.item).filter((a) => chooser!.addons.includes(a.name));
+    return (p?.price || 0) + extras.reduce((a, x) => a + x.price, 0);
+  });
+  async function add(item: any, portion: string, addons: string[] = []) {
     portionFor = null;
-    const r = await call(() => api.post(`/tables/${tableId}/items`, { item_id: item.id, portion, qty: 1 }));
+    chooser = null;
+    const r = await call(() => api.post(`/tables/${tableId}/items`, { item_id: item.id, portion, qty: 1, addons }));
     if (r) flash = item.id;
     setTimeout(() => (flash = null), 400);
   }
@@ -164,6 +189,29 @@
       go('/table/' + id);
     }
   }
+  async function openMerge() {
+    try {
+      const fl = await api.get('/floor');
+      merging = fl.filter((x: any) => x.order_id && x.order_id !== order.id && !x.source && !x.part_billed);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function mergeFrom(x: any) {
+    const r = await call(() => api.post(`/orders/${order.id}/merge`, { from_order: x.order_id }));
+    if (r) {
+      merging = null;
+      toast(`${x.table.name} merged into ${table?.name}`, 'ok');
+    }
+  }
+  async function openEarlierBill(id: number) {
+    try {
+      stayAfterBill = true;
+      doneBill = await api.get(`/bills/${id}`);
+    } catch (e) {
+      fail(e);
+    }
+  }
   async function doVoid() {
     const r = await call(() => api.post(`/orders/${order.id}/void`, { reason: voiding }));
     if (r !== undefined) {
@@ -176,34 +224,57 @@
   // ---------- bill dialog ----------
   let bd = $state({ type: 'none', val: '', sc: false, name: '', phone: '' });
   let preview = $state<any>(null);
+  // Split bill: how many of each item go on this bill (null = everything left).
+  let pickQty = $state<Record<number, number> | null>(null);
   function openBill() {
     bd = { type: 'none', val: '', sc: !!f.service_charge_default_on && !takeaway, name: '', phone: '' };
+    pickQty = null;
     showBill = true;
   }
+  function startSplit() {
+    pickQty = Object.fromEntries(openLines.map((l: any) => [l.id, 0]));
+  }
+  const pickedCount = $derived(pickQty ? Object.values(pickQty).reduce((a, b) => a + b, 0) : 0);
+  const pickedAll = $derived(
+    !pickQty || openLines.every((l: any) => (pickQty![l.id] || 0) === l.qty - (l.billed_qty || 0)),
+  );
   const billOpts = $derived.by(() => {
     let discount: any = { type: 'none' };
     if (bd.type === 'percent') discount = { type: 'percent', value: toBp(bd.val || '0') ?? 0 };
     if (bd.type === 'amount') discount = { type: 'amount', value: toPaise(bd.val || '0') ?? 0 };
+    const items = pickQty
+      ? Object.entries(pickQty)
+          .filter(([, q]) => q > 0)
+          .map(([id, q]) => ({ line_id: Number(id), qty: q }))
+      : null;
     return {
       discount,
       service_charge: f.service_charge_enabled ? bd.sc : null,
       customer_name: bd.name || null,
       customer_phone: bd.phone || null,
+      items,
     };
   });
   $effect(() => {
     if (!showBill || !order) return;
     const o = billOpts;
+    if (o.items && !o.items.length) {
+      preview = null;
+      return;
+    }
     const t = setTimeout(() => {
       api.post(`/orders/${order.id}/preview`, o).then((p) => (preview = p)).catch(() => {});
     }, 150);
     return () => clearTimeout(t);
   });
   async function makeBill() {
+    const partial = !pickedAll;
     const r = await call(() => api.post(`/orders/${order.id}/bill`, { ...billOpts, print: true }));
     if (!r) return;
     showBill = false;
-    order = null;
+    stayAfterBill = partial;
+    if (partial) await loadOrder();
+    else order = null;
     doneBill = r.bill;
     const p = r.print;
     if (p?.printed) toast('Bill printed', 'ok');
@@ -264,7 +335,9 @@
       <button class="btn ghost icon only-phone" onclick={() => (pane = 'menu')}><Icon name="back" /></button>
       <div class="grow">
         <h2>{table?.name ?? ''}</h2>
-        {#if takeaway}
+        {#if online}
+          <span class="badge busy">Online order · {order.source}</span>
+        {:else if takeaway}
           <span class="badge busy">Takeaway · no table</span>
         {:else}
         <button class="linkish small muted" onclick={guests} disabled={!order} title="Set the number of guests">
@@ -274,20 +347,37 @@
       </div>
       {#if order}
         <span class="row" style="gap:2px" data-tour="order-tools">
+        {#if !online}
         <button class="btn ghost icon" title={takeaway ? 'Guests decided to sit: move to a table' : 'Move to another table'} onclick={() => (moving = true)}><Icon name="move" /></button>
+        {/if}
+        {#if f.merge_tables !== false && !online}
+        <button class="btn ghost icon" title="Merge another table's order into this one" onclick={openMerge}><Icon name="merge" /></button>
+        {/if}
         <button class="btn ghost icon" title="Clear table without a bill" onclick={() => (voiding = '')}><Icon name="trash" /></button>
         </span>
       {/if}
     </header>
 
+    {#if order?.bills?.length}
+      <div class="earlier">
+        <span class="small muted">Already billed:</span>
+        {#each order.bills as b (b.id)}
+          <button class="chip small" onclick={() => openEarlierBill(b.id)} title="Open this bill">
+            {b.number} · {rupees(b.total)} · {b.status === 'paid' ? 'Paid' : b.status === 'cancelled' ? 'Cancelled' : 'Not paid'}
+          </button>
+        {/each}
+      </div>
+    {/if}
     <div class="lines" data-tour="order-lines">
       {#if !lines.length}
         <div class="empty"><div class="big">🧾</div><p>Tap items on the menu to add them.</p></div>
       {/if}
       {#each lines as l (l.id)}
-        <div class="line" class:new={f.kot_enabled && l.qty !== l.kot_qty}>
+        <div class="line" class:new={f.kot_enabled && l.qty !== l.kot_qty} class:done={l.billed_qty && l.billed_qty >= l.qty}>
           <button class="lmain" title="Change quantity, add a kitchen note or a discount" onclick={() => openLine(l)}>
             <span class="lname">{l.item_name}{#if l.portion}<span class="muted">{' · ' + l.portion}</span>{/if}</span>
+            {#if l.addons?.length}<span class="small extras">+ {l.addons.map((a: any) => a.name).join(', ')}</span>{/if}
+            {#if l.billed_qty}<span class="small billed">{l.billed_qty === l.qty ? 'All billed' : `${l.billed_qty} billed, ${l.qty - l.billed_qty} left`}</span>{/if}
             {#if l.note}<span class="small muted"><Icon name="note" size={12} /> {l.note}</span>{/if}
             {#if l.discount?.type && l.discount.type !== 'none'}<span class="small disc">{discountText(l.discount)}</span>{/if}
             {#if f.kot_enabled}
@@ -295,12 +385,12 @@
             {/if}
           </button>
           <div class="qty">
-            <button class="step" disabled={busy} onclick={() => setQty(l, l.qty - 1)} aria-label="Less" title="One less"><Icon name="minus" size={15} /></button>
+            <button class="step" disabled={busy || l.qty <= (l.billed_qty || 0)} onclick={() => setQty(l, l.qty - 1)} aria-label="Less" title="One less"><Icon name="minus" size={15} /></button>
             <span class="num">{l.qty}</span>
             <button class="step" disabled={busy} onclick={() => setQty(l, l.qty + 1)} aria-label="More" title="One more"><Icon name="plus" size={15} /></button>
           </div>
           <div class="lamt num">
-            {#if l.discount?.type && l.discount.type !== 'none'}<s class="faint small">{rupees(l.unit_price * l.qty)}</s>{/if}
+            {#if l.discount?.type && l.discount.type !== 'none'}<s class="faint small">{rupees(l.unit_price * (l.qty - (l.billed_qty || 0)))}</s>{/if}
             {rupees(lineNet(l))}
           </div>
         </div>
@@ -314,7 +404,7 @@
         {#if f.kot_enabled}
           <button class="btn big" data-tour="btn-kitchen" title="Send new items to the kitchen printer" disabled={busy || !pendingKot} onclick={sendKot}><Icon name="kitchen" />Kitchen{pendingKot ? ` (${pendingKot})` : ''}</button>
         {/if}
-        <button class="btn primary big grow" data-tour="btn-bill" title="Make the bill and free the table" disabled={busy || !lines.length} onclick={openBill}><Icon name="print" />Print Bill</button>
+        <button class="btn primary big grow" data-tour="btn-bill" title="Make the bill and free the table" disabled={busy || !openLines.length} onclick={openBill}><Icon name="print" />Print Bill</button>
       </div>
     </footer>
   </section>
@@ -328,15 +418,20 @@
 
 <script module lang="ts">
   // Net amount of a line after its discount (mirrors the server maths).
-  export function lineNet(l: any): number {
-    const gross = l.unit_price * l.qty;
+  export function lineNet(l: any, k?: number): number {
+    const billed = l.billed_qty || 0;
+    const open = k ?? Math.max(0, l.qty - billed);
+    const gross = l.unit_price * open;
     const d = l.discount;
     if (!d || d.type === 'none') return gross;
     if (d.type === 'percent') {
       const disc = Math.min(gross, Math.round((gross * d.value) / 10000));
       return gross - disc;
     }
-    return gross - Math.min(gross, d.value);
+    // A ₹ discount is shared across all units of the line.
+    if (!l.qty) return gross;
+    const share = Math.floor((d.value * (billed + open)) / l.qty) - Math.floor((d.value * billed) / l.qty);
+    return gross - Math.min(gross, share);
   }
 </script>
 
@@ -349,6 +444,67 @@
         </button>
       {/each}
     </div>
+  </Dialog>
+{/if}
+
+{#if chooser}
+  <Dialog title={chooser.item.name} onclose={() => (chooser = null)}>
+    <div class="stack">
+      {#if chooser.item.portions.length > 1}
+        <div class="lbl">
+          <span>Portion</span>
+          <div class="portions">
+            {#each chooser.item.portions as p}
+              <button class="btn portion" class:primary={chooser.portion === p.name} onclick={() => (chooser!.portion = p.name)}>
+                <span>{p.name || 'Regular'}</span><span class="num">{rupees(p.price)}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      <div class="lbl">
+        <span>Extras</span>
+        <div class="extras-list">
+          {#each extrasFor(chooser.item) as x (x.name)}
+            <label class="extra">
+              <input
+                type="checkbox"
+                checked={chooser.addons.includes(x.name)}
+                onchange={(e) => {
+                  const on = (e.currentTarget as HTMLInputElement).checked;
+                  chooser!.addons = on ? [...chooser!.addons, x.name] : chooser!.addons.filter((n) => n !== x.name);
+                }}
+              />
+              <span class="grow">{x.name}</span>
+              <span class="num muted">+{rupees(x.price)}</span>
+            </label>
+          {/each}
+        </div>
+      </div>
+    </div>
+    {#snippet footer()}
+      <button class="btn" onclick={() => (chooser = null)}>Cancel</button>
+      <button class="btn primary" disabled={busy || (chooser!.item.portions.length > 1 && !chooser!.portion)} onclick={() => add(chooser!.item, chooser!.portion, chooser!.addons)}>
+        Add · {rupees(chooserPrice)}
+      </button>
+    {/snippet}
+  </Dialog>
+{/if}
+
+{#if merging}
+  <Dialog title="Merge into {table?.name}" onclose={() => (merging = null)}>
+    {#if merging.length}
+      <p class="muted">Choose the table to bring here. Its items (and what the kitchen already has) move to {table?.name}, and that table is freed.</p>
+      <div class="portions">
+        {#each merging as x (x.order_id)}
+          <button class="btn portion" disabled={busy} onclick={() => mergeFrom(x)}>
+            <span>{x.table.name}</span><span class="num muted">{rupees(x.amount)}</span>
+          </button>
+        {/each}
+      </div>
+    {:else}
+      <p class="muted">No other table has an order right now.</p>
+    {/if}
   </Dialog>
 {/if}
 
@@ -433,6 +589,30 @@
 {#if showBill && order}
   <Dialog title="Bill for {table?.name}" onclose={() => (showBill = false)}>
     <div class="stack">
+      {#if f.split_bills !== false && (openLines.length > 1 || openLines.some((l: any) => l.qty - (l.billed_qty || 0) > 1))}
+        <div class="seg">
+          <button class:on={!pickQty} onclick={() => (pickQty = null)}>Everything</button>
+          <button class:on={!!pickQty} onclick={startSplit} title="Bill only some items now (separate bills)"><Icon name="split" size={15} />Split bill</button>
+        </div>
+      {/if}
+      {#if pickQty}
+        <div class="picklist">
+          <p class="small muted">Choose what goes on this bill. The rest stays on the table for the next bill.</p>
+          {#each openLines as l (l.id)}
+            {@const left = l.qty - (l.billed_qty || 0)}
+            <div class="row pick">
+              <span class="grow">{l.item_name}{l.portion ? ' · ' + l.portion : ''}{#if l.addons?.length}<span class="small muted">{' + ' + l.addons.map((a: any) => a.name).join(', ')}</span>{/if}</span>
+              <span class="small muted">of {left}</span>
+              <div class="qty">
+                <button class="step" disabled={!pickQty[l.id]} onclick={() => pickQty![l.id]--} aria-label="Less"><Icon name="minus" size={15} /></button>
+                <span class="num">{pickQty[l.id] || 0}</span>
+                <button class="step" disabled={(pickQty[l.id] || 0) >= left} onclick={() => (pickQty![l.id] = (pickQty![l.id] || 0) + 1)} aria-label="More"><Icon name="plus" size={15} /></button>
+              </div>
+              <button class="btn ghost small" onclick={() => (pickQty![l.id] = left)}>All</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
       {#if canDiscount()}
         <div class="lbl">
           <span>Discount on the whole bill</span>
@@ -466,20 +646,27 @@
           <div class="row total"><span>Total</span><span class="spacer"></span><span class="num">{rupees(preview.total)}</span></div>
         </div>
       {/if}
-      <p class="hint">After printing, the bill is final. Mistakes are fixed by cancelling it (owner) and billing again.</p>
+      {#if pickQty && !pickedAll && pickedCount}
+        <p class="hint">This bill takes {pickedCount} item{pickedCount === 1 ? '' : 's'}. The rest stays on {table?.name}.</p>
+      {/if}
+      <p class="hint">After printing, the bill is final. Mistakes are fixed by revising or cancelling it (owner).</p>
     </div>
     {#snippet footer()}
       <button class="btn" onclick={() => (showBill = false)}>Back</button>
-      <button class="btn primary" disabled={busy} onclick={() => withPreview('Bill preview', () => api.post(`/orders/${order.id}/bill-preview`, billOpts), makeBill)}><Icon name="print" />Print Bill</button>
+      <button class="btn primary" disabled={busy || (!!pickQty && !pickedCount)} onclick={() => withPreview('Bill preview', () => api.post(`/orders/${order.id}/bill-preview`, billOpts), makeBill)}><Icon name="print" />{pickQty && !pickedAll ? 'Print this bill' : 'Print Bill'}</button>
     {/snippet}
   </Dialog>
 {/if}
 
 {#if doneBill}
-  <Dialog title="Bill {doneBill.number}" onclose={() => go('/')}>
-    <BillActions bind:bill={doneBill} />
+  <Dialog title="Bill {doneBill.number}" onclose={() => (stayAfterBill ? ((doneBill = null), loadOrder()) : go('/'))}>
+    <BillActions bind:bill={doneBill} onchange={loadOrder} />
     {#snippet footer()}
-      <button class="btn primary" onclick={() => go('/')}>Done</button>
+      {#if stayAfterBill && order?.status === 'open'}
+        <button class="btn primary" onclick={() => ((doneBill = null), loadOrder())}>Back to {table?.name}</button>
+      {:else}
+        <button class="btn primary" onclick={() => go('/')}>Done</button>
+      {/if}
     {/snippet}
   </Dialog>
 {/if}
@@ -645,6 +832,57 @@
   .disc {
     color: var(--ok);
     font-weight: 600;
+  }
+  .extras {
+    color: var(--text-2);
+  }
+  .billed {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .line.done {
+    opacity: 0.55;
+  }
+  .earlier {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .extras-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .extra {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--r-md);
+    cursor: pointer;
+  }
+  .extra:hover {
+    background: var(--surface-hover);
+  }
+  .extra input {
+    width: 18px;
+    height: 18px;
+  }
+  .picklist {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 40vh;
+    overflow: auto;
+  }
+  .pick {
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border);
   }
   .kotnew {
     color: var(--warn);

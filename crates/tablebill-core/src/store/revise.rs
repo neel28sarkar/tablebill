@@ -149,7 +149,12 @@ impl Store {
                             .lines
                             .get(i)
                             .ok_or_else(|| Error::invalid("Unknown line on the bill"))?;
-                        (b.name.clone(), b.portion.clone(), b.unit_price, b.addons.clone())
+                        (
+                            b.name.clone(),
+                            b.portion.clone(),
+                            b.unit_price,
+                            b.addons.clone(),
+                        )
                     }
                     (None, Some(id)) => {
                         let item = db
@@ -427,7 +432,10 @@ impl Store {
         };
         let tax = amount - taxable;
         let (cgst, sgst) = (tax - tax / 2, tax / 2);
-        let series = self.settings().numbering.series(chrono::Local::now().date_naive());
+        let series = self
+            .settings()
+            .numbering
+            .series(chrono::Local::now().date_naive());
         let db = self.db();
         let tx = db.unchecked_transaction()?;
         let seq: i64 = tx.query_row(

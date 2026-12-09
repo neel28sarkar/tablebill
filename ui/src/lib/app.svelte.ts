@@ -76,6 +76,8 @@ function parse(h: string): Route {
     case 'menu':
     case 'help':
     case 'kitchen':
+    case 'day':
+    case 'bookings':
       return { name: parts[0] };
     case 'settings':
       return { name: 'settings', tab: parts[1] || 'restaurant' };

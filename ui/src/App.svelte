@@ -16,6 +16,8 @@
   import Help from './screens/Help.svelte';
   import Pair from './screens/Pair.svelte';
   import Kitchen from './screens/Kitchen.svelte';
+  import DayClose from './screens/DayClose.svelte';
+  import Bookings from './screens/Bookings.svelte';
   import Dialog from './components/Dialog.svelte';
   import PrintPreview from './components/PrintPreview.svelte';
   import Tour from './components/Tour.svelte';
@@ -179,7 +181,9 @@
       { id: 'floor', label: app.settings?.features?.dine_in_enabled === false ? 'Orders' : 'Tables', icon: 'tables', path: '/' },
       app.settings?.features?.kot_enabled && app.settings?.features?.kitchen_screen ? { id: 'kitchen', label: 'Kitchen', icon: 'kitchen', path: '/kitchen' } : null,
       { id: 'bills', label: 'Bills', icon: 'bills', path: '/bills' },
+      app.settings?.features?.reservations ? { id: 'bookings', label: 'Bookings', icon: 'calendar', path: '/bookings' } : null,
       app.settings?.features?.reports_enabled ? { id: 'reports', label: 'Reports', icon: 'reports', path: '/reports' } : null,
+      { id: 'day', label: 'Close day', icon: 'closeday', path: '/day' },
       isOwner() ? { id: 'menu', label: 'Menu', icon: 'menu', path: '/menu' } : null,
       { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
       { id: 'help', label: 'Help', icon: 'info', path: '/help' },
@@ -260,6 +264,10 @@
             <MenuAdmin />
           {:else if app.route.name === 'settings'}
             <Settings tab={app.route.tab || 'restaurant'} />
+          {:else if app.route.name === 'day'}
+            <DayClose {tick} />
+          {:else if app.route.name === 'bookings'}
+            <Bookings {tick} />
           {:else if app.route.name === 'kitchen'}
             <Kitchen business={app.settings?.business?.name} />
           {:else if app.route.name === 'help'}

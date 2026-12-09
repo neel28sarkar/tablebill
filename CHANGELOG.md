@@ -1,6 +1,15 @@
 # Changelog
 
 ## 0.2.0
+- **Split bill:** bill only some items of a table now and the rest later; each split bill has its own number and prints "Split bill 1, 2…". ₹ discounts on an item are shared fairly between the bills.
+- **Split payment:** pay one bill in parts (cash + UPI, or each guest pays a share with "Share equally"); every part prints on the bill, and reports, the day closing and Tally count each part under its own mode.
+- **Merge tables:** bring another table's order onto this table; the kitchen status is kept and the other table is freed.
+- **Extras (add-ons):** extras on an item or a whole category (Extra cheese on all pizzas), chosen with tick-boxes; shown on the KOT and bill; extras sold in reports.
+- **Day closing:** the day's total sales, payment modes, dine-in / takeaway / each online app, hour by hour, items and extras; cash drawer with opening cash, money in / out and the counted cash (short / extra); a printed day-closing report to sign; reopen with a reason; business day starts at 4 am for late nights.
+- **Online orders (Swiggy, Zomato…):** type in an order with the app's order number, or let a connector send it (`POST /api/v1/online-orders`, see docs/ONLINE-ORDERS.md); "Paid online"; each app's sales and estimated commission in reports; Tally ledger for online receipts.
+- **Table bookings:** bookings by day with name, mobile, guests, time and table; booked tables show on the Tables screen; seat in one tap; no-show / cancel.
+- **Bill numbers YYYYMM/0001:** a count that restarts every month (or every 1 April, or never); TableBill checks the 16-character GST limit. Credit notes follow: CN/202612/0001.
+- **A small "Billing by TableBill" line** at the end of bills (can be switched off in Settings → Printing).
 
 - **Encrypted Wi-Fi:** phones and tablets connect over HTTPS (TLS 1.2/1.3) with a certificate TableBill makes for the restaurant. It works offline and is locked to local addresses. A one-minute set-up page covers Android and iPhone/iPad.
 - **Phone approval:** each phone asks once with a 4-digit code, and the owner approves it at the counter. It can be removed at any time and stops working at once.

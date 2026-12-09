@@ -114,7 +114,11 @@ impl Store {
 
     /// For connectors: create an online order with its items in one go,
     /// optionally send the KOT and make a paid bill.
-    pub fn import_online_order(&self, a: &Actor, input: &OnlineOrderInput) -> Result<OnlineOrderResult> {
+    pub fn import_online_order(
+        &self,
+        a: &Actor,
+        input: &OnlineOrderInput,
+    ) -> Result<OnlineOrderResult> {
         if input.items.is_empty() || input.items.len() > 100 {
             return Err(Error::invalid("An online order needs 1 to 100 items"));
         }
@@ -191,7 +195,11 @@ impl Store {
         })();
         if result.is_err() {
             // Don't leave half an order behind.
-            let _ = self.void_order(&Actor::system(), order.id, "Online order could not be added");
+            let _ = self.void_order(
+                &Actor::system(),
+                order.id,
+                "Online order could not be added",
+            );
         }
         result
     }
@@ -209,7 +217,9 @@ impl Store {
         let from = Self::load_order(&db, from_order)?;
         let into = Self::load_order(&db, into_order)?;
         if from.status != "open" || into.status != "open" {
-            return Err(Error::Conflict("One of these orders is already billed".into()));
+            return Err(Error::Conflict(
+                "One of these orders is already billed".into(),
+            ));
         }
         if !from.source.is_empty() || !into.source.is_empty() {
             return Err(Error::invalid("Online orders cannot be merged"));

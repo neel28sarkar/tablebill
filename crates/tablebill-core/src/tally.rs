@@ -178,7 +178,8 @@ fn parties_for(cfg: &Tally, b: &Bill) -> Vec<(String, Paise)> {
             }
             if out.is_empty() {
                 out.push((
-                    l.for_mode(b.payment_mode.as_deref().unwrap_or("other")).to_string(),
+                    l.for_mode(b.payment_mode.as_deref().unwrap_or("other"))
+                        .to_string(),
                     b.total,
                 ));
             }
@@ -294,7 +295,6 @@ pub fn build(
     let mut vouchers = Vec::new();
     let mut bill_ids = Vec::new();
     let mut skipped = Vec::new();
-
 
     if cfg.voucher_mode == "daily" {
         // date → party → (sums, bill numbers, ids)

@@ -98,8 +98,18 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        sum.cash_in = sum.moves.iter().filter(|m| m.kind == "in").map(|m| m.amount).sum();
-        sum.cash_out = sum.moves.iter().filter(|m| m.kind == "out").map(|m| m.amount).sum();
+        sum.cash_in = sum
+            .moves
+            .iter()
+            .filter(|m| m.kind == "in")
+            .map(|m| m.amount)
+            .sum();
+        sum.cash_out = sum
+            .moves
+            .iter()
+            .filter(|m| m.kind == "out")
+            .map(|m| m.amount)
+            .sum();
         let row = db
             .query_row(
                 "SELECT d.*, uo.name AS opened_name, uc.name AS closed_name FROM cash_days d
@@ -182,7 +192,13 @@ impl Store {
 
     /// Money put into the drawer ("in": change from the bank) or taken out
     /// ("out": paid the vegetable seller). Entries are kept for good.
-    pub fn cash_move(&self, a: &Actor, kind: &str, amount: Paise, reason: &str) -> Result<DaySummary> {
+    pub fn cash_move(
+        &self,
+        a: &Actor,
+        kind: &str,
+        amount: Paise,
+        reason: &str,
+    ) -> Result<DaySummary> {
         if kind != "in" && kind != "out" {
             return Err(Error::invalid("Choose money in or money out"));
         }
@@ -239,7 +255,8 @@ impl Store {
             return Err(Error::invalid("That day has not started yet"));
         }
         let counted = if s.features.cash_drawer {
-            let c = counted_cash.ok_or_else(|| Error::invalid("Count the cash in the drawer and enter it"))?;
+            let c = counted_cash
+                .ok_or_else(|| Error::invalid("Count the cash in the drawer and enter it"))?;
             if !(0..=100_000_000).contains(&c) {
                 return Err(Error::invalid("Check the cash counted"));
             }

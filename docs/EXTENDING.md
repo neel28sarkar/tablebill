@@ -19,6 +19,7 @@ The owner opens **Settings → Extensions → New extension key**, names it (e.g
 |---|---|
 | `menu:read` | Read the menu, categories and tables (with live totals) |
 | `orders:read` | Read open orders |
+| `orders:write` | Add online orders (see [ONLINE-ORDERS.md](ONLINE-ORDERS.md)) |
 | `bills:read` | Read bills and download bill PDFs |
 | `payments:write` | Mark a bill as paid (the amount must match exactly) |
 | `reports:read` | Read sales reports |
@@ -47,6 +48,7 @@ TableBill listens on `http://127.0.0.1:8765` (the next free port if that one is 
 | `GET /api/v1/menu` | `menu:read` | `{ categories: [...], items: [...] }` |
 | `GET /api/v1/tables` | `menu:read` | Tables with live status: `order_id`, `amount`, `items`, `pending_kot` |
 | `GET /api/v1/orders` | `orders:read` | Open orders with their lines |
+| `POST /api/v1/online-orders` | `orders:write` | Add a Swiggy / Zomato / other app order (with KOT and paid bill if asked) |
 | `GET /api/v1/bills?from=&to=&status=` | `bills:read` | Bills in a time range (default: today). `status` = `unpaid` \| `paid` \| `cancelled` |
 | `GET /api/v1/bills/{id}` | `bills:read` | One bill |
 | `GET /api/v1/bills/by-number/{number}` | `bills:read` | One bill by its number (URL-encode `/`) |
