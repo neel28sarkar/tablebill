@@ -100,6 +100,7 @@ pub fn router(state: Shared) -> Router {
         .route("/status", get(status))
         .route("/setup", post(setup))
         .route("/recover", post(recover))
+        .route("/login/reset-pin", post(reset_pin))
         .route("/login-users", get(login_users))
         .route("/login", post(login))
         .route("/logout", post(logout))
@@ -1855,4 +1856,39 @@ async fn kitchen_status(
     Ok(Json(
         run(move || u.store.set_kot_status(&u.actor, id, &b.status)).await?,
     ))
+}
+
+// ---------------------------------------------------------------- forgot PIN
+
+#[derive(Deserialize)]
+struct ResetPinReq {
+    user_id: i64,
+    recovery_key: String,
+    new_pin: String,
+}
+/// Owner forgot their PIN: set a new one with the recovery key.
+/// Only on the main computer, and rate-limited like PIN attempts.
+async fn reset_pin(
+    State(state): State<Shared>,
+    Open { store }: Open,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(b): Json<ResetPinReq>,
+) -> R<Value> {
+    if !is_local(&peer) {
+        return Err(ApiError(Error::invalid(
+            "Reset a forgotten PIN on the main computer",
+        )));
+    }
+    state.limiter.check(peer.ip())?;
+    match run(move || store.reset_owner_pin(b.user_id, &b.recovery_key, &b.new_pin)).await {
+        Ok(()) => {
+            state.limiter.success(peer.ip());
+            state.limiter.success_user(b.user_id);
+            Ok(ok())
+        }
+        Err(e) => {
+            state.limiter.fail(peer.ip());
+            Err(e)
+        }
+    }
 }

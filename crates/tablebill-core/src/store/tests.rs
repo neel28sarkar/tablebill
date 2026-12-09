@@ -672,3 +672,31 @@ fn kitchen_screen_and_devices() {
     );
     assert!(s.set_tls_authority(Some(&staff), "X", "Y").is_err());
 }
+
+#[test]
+fn forgot_pin_with_recovery_key() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let id = a.user_id.unwrap();
+    let rk = s.recovery_key(&a, "4821").unwrap();
+    let (old_token, _) = s.login(id, "4821", "test").unwrap();
+    // Wrong or garbled keys are refused; the PIN stays the same.
+    assert!(s.reset_owner_pin(id, "AAAAAAAA-BBBBBBBB", "1234").is_err());
+    let mut wrong = rk.clone();
+    wrong.replace_range(0..1, if rk.starts_with('A') { "B" } else { "A" });
+    assert!(s.reset_owner_pin(id, &wrong, "1234").is_err());
+    assert!(s.login(id, "4821", "test").is_ok());
+    // A bad new PIN is refused.
+    assert!(s.reset_owner_pin(id, &rk, "12").is_err());
+    // Staff cannot use it.
+    let staff = s
+        .save_user(&a, None, "Ravi", Role::Staff, Some("5521"), true)
+        .unwrap();
+    assert!(s.reset_owner_pin(staff.id, &rk, "1234").is_err());
+    // The right key works (lower case and spaces are fine) and signs the owner out.
+    s.reset_owner_pin(id, &format!(" {} ", rk.to_lowercase()), "778899")
+        .unwrap();
+    assert!(s.login(id, "4821", "test").is_err());
+    assert!(s.login(id, "778899", "test").is_ok());
+    assert!(s.session(&old_token).is_err());
+}

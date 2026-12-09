@@ -516,6 +516,51 @@ impl Store {
         Ok((token, user))
     }
 
+    /// "Forgot PIN?": an owner sets a new PIN by proving they hold the
+    /// recovery key shown at setup. Signs that owner out everywhere.
+    pub fn reset_owner_pin(&self, user_id: i64, recovery_key: &str, new_pin: &str) -> Result<()> {
+        let key = keystore::from_recovery_key(recovery_key).map_err(|_| {
+            Error::invalid("That recovery key is not right. Check the letters and numbers.")
+        })?;
+        if !security::constant_eq(&key, &self.key) {
+            return Err(Error::invalid(
+                "That recovery key is not right. Check the letters and numbers.",
+            ));
+        }
+        security::check_pin_format(new_pin)?;
+        let db = self.db();
+        let role: Option<String> = db
+            .query_row(
+                "SELECT role FROM users WHERE id = ?1 AND active = 1",
+                [user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if role.as_deref() != Some("owner") {
+            return Err(Error::invalid(
+                "Only an owner's PIN can be reset with the recovery key. Staff: ask the owner.",
+            ));
+        }
+        let hash = security::hash_pin(new_pin)?;
+        db.execute(
+            "UPDATE users SET pin_hash = ?1 WHERE id = ?2",
+            params![hash, user_id],
+        )?;
+        db.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+        let a = Actor {
+            user_id: Some(user_id),
+            name: "Recovery key".into(),
+            role: Role::Owner,
+        };
+        Self::audit(
+            &db,
+            &a,
+            "user.pin_reset",
+            "PIN reset with the recovery key".to_string(),
+        )?;
+        Ok(())
+    }
+
     pub fn session(&self, token: &str) -> Result<Actor> {
         let db = self.db();
         let hash = security::sha256_hex(token);

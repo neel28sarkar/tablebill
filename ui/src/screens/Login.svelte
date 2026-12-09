@@ -10,6 +10,27 @@
   let pin = $state('');
   let error = $state('');
   let busy = $state(false);
+  // "Forgot your PIN?" (owner, on the main computer, with the recovery key)
+  let forgot = $state(false);
+  let rkey = $state('');
+  let newPin = $state('');
+  let newPin2 = $state('');
+  let done = $state('');
+  async function resetPin() {
+    error = '';
+    if (newPin !== newPin2) return (error = 'The two new PINs are not the same.');
+    busy = true;
+    try {
+      await api.post('/login/reset-pin', { user_id: chosen!.id, recovery_key: rkey, new_pin: newPin });
+      forgot = false;
+      rkey = newPin = newPin2 = '';
+      done = 'PIN changed. Sign in with your new PIN.';
+    } catch (e: any) {
+      error = e.message;
+    } finally {
+      busy = false;
+    }
+  }
 
   onMount(async () => {
     try {
@@ -42,7 +63,7 @@
     if (pin.length >= 4 && k === '✓') submit();
   }
   function key(e: KeyboardEvent) {
-    if (!chosen) return;
+    if (!chosen || forgot) return;
     if (/^\d$/.test(e.key)) press(e.key);
     else if (e.key === 'Backspace') press('⌫');
     else if (e.key === 'Enter') submit();
@@ -71,17 +92,37 @@
     {:else}
       <div class="center">
         <button class="btn ghost" onclick={() => ((chosen = null), (pin = ''))}><Icon name="back" />{chosen.name}</button>
-        <p class="muted">Enter your PIN</p>
+        <p class="muted">{done || 'Enter your PIN'}</p>
         <div class="dots" class:shake={!!error}>
           {#each Array(Math.max(4, pin.length)) as _, i}<span class:on={i < pin.length}></span>{/each}
         </div>
         <p class="err">{error || ' '}</p>
       </div>
-      <div class="pad">
-        {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '✓'] as k}
-          <button class="key" class:primary={k === '✓'} disabled={busy || (k === '✓' && pin.length < 4)} onclick={() => press(k)}>{k}</button>
-        {/each}
-      </div>
+      {#if forgot}
+        <div class="stack" style="gap:10px;margin-top:6px">
+          <label class="lbl"><span>Recovery key</span>
+            <input class="field mono" bind:value={rkey} placeholder="XXXXXXXX-XXXXXXXX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+            <span class="hint">The long key TableBill showed you once during setup (you were asked to print or save it).</span>
+          </label>
+          <label class="lbl"><span>New PIN (4–8 digits)</span><input class="field" type="password" inputmode="numeric" maxlength="8" bind:value={newPin} autocomplete="new-password" /></label>
+          <label class="lbl"><span>New PIN again</span><input class="field" type="password" inputmode="numeric" maxlength="8" bind:value={newPin2} autocomplete="new-password" /></label>
+          <div class="row" style="gap:8px;justify-content:flex-end">
+            <button class="btn" onclick={() => ((forgot = false), (error = ''))}>Cancel</button>
+            <button class="btn primary" disabled={busy || !rkey || newPin.length < 4} onclick={resetPin}>Set new PIN</button>
+          </div>
+        </div>
+      {:else}
+        <div class="pad">
+          {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '✓'] as k}
+            <button class="key" class:primary={k === '✓'} disabled={busy || (k === '✓' && pin.length < 4)} onclick={() => press(k)}>{k}</button>
+          {/each}
+        </div>
+        {#if app.status?.local}
+          <div class="center"><button class="btn ghost small" onclick={() => ((forgot = true), (error = ''), (pin = ''))}>Forgot your PIN?</button></div>
+        {:else}
+          <p class="center hint">Forgot your PIN? Ask the owner to set a new one.</p>
+        {/if}
+      {/if}
     {/if}
   </div>
 </div>

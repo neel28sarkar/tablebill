@@ -5,6 +5,7 @@
 - **Encrypted Wi-Fi:** phones and tablets connect over HTTPS (TLS 1.2/1.3) with a certificate TableBill makes for the restaurant. It works offline and is locked to local addresses. A one-minute set-up page covers Android and iPhone/iPad.
 - **Phone approval:** each phone asks once with a 4-digit code, and the owner approves it at the counter. It can be removed at any time and stops working at once.
 - **Kitchen screen:** live KOTs on a kitchen tablet with a chime, a waiting timer, ADD/CANCEL marks and a **Ready** button that tells the waiter. There is a new **Kitchen** role that sees only this screen, and KOT printing can be switched off.
+- **Forgot your PIN?** The owner can set a new PIN on the main computer using the recovery key.
 - **Home-screen app:** "Add to Home Screen" / "Install app" opens TableBill full screen on phones.
 - **Hardening:** internet connections are dropped, other websites' requests are refused, PINs lock per person as well as per device, there are connection and slow-request limits, and a crash in one request can't stop the app. `tools/security-check.sh` runs the attacks.
 - **Takeaway:** orders with no table, with a token number for the day (Takeaway #12) on the bill and kitchen ticket; no service charge by default; counter-only mode (tables switched off); dine-in / takeaway split in reports.
