@@ -1,0 +1,29 @@
+# Temporary: find a Rust nightly that builds the Windows 7 programs.
+name: Windows 7 probe
+on:
+  push:
+    branches: [win7-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.toolchain }} · ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [nightly-2026-11-25, nightly-2026-11-01, nightly-2026-10-01, nightly-2026-08-15]
+        target: [x86_64-win7-windows-msvc]
+        include:
+          - { toolchain: nightly-2026-10-01, target: i686-win7-windows-msvc }
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rust-src
+      - uses: ilammy/setup-nasm@v1
+      - name: Build the web-app program
+        run: cargo build --release -p tablebill-server --target ${{ matrix.target }} -Z build-std=std,panic_unwind
+      - name: Run it
+        run: target/${{ matrix.target }}/release/tablebill-server.exe --help
