@@ -23,6 +23,48 @@ export function setToken(t: string) {
 export function hasToken() {
   return !!token;
 }
+export function currentToken() {
+  return token;
+}
+const REAL_KEY = 'tablebill.realToken';
+/** Practice mode: keep the real sign-in aside and use the practice one. */
+export function enterPractice(practiceToken: string) {
+  try {
+    localStorage.setItem(REAL_KEY, token);
+  } catch {}
+  setToken(practiceToken);
+}
+export function leavePractice() {
+  let real = '';
+  try {
+    real = localStorage.getItem(REAL_KEY) || '';
+    localStorage.removeItem(REAL_KEY);
+  } catch {}
+  setToken(real);
+}
+
+// ---- this phone's approval key (phones and tablets on the Wi-Fi only) ----
+const DEVICE_KEY = 'tablebill.device';
+let deviceKey = '';
+try {
+  deviceKey = localStorage.getItem(DEVICE_KEY) || '';
+} catch {}
+export function setDeviceKey(k: string) {
+  deviceKey = k;
+  try {
+    if (k) localStorage.setItem(DEVICE_KEY, k);
+    else localStorage.removeItem(DEVICE_KEY);
+  } catch {}
+}
+export function getDeviceKey() {
+  return deviceKey;
+}
+function baseHeaders(): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (token) h['Authorization'] = 'Bearer ' + token;
+  if (deviceKey) h['X-TableBill-Device'] = deviceKey;
+  return h;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -38,10 +80,14 @@ let onUnauthorized: () => void = () => {};
 export function whenSignedOut(fn: () => void) {
   onUnauthorized = fn;
 }
+let onDeviceRemoved: () => void = () => {};
+/** The owner removed (or never approved) this phone. */
+export function whenDeviceNotApproved(fn: () => void) {
+  onDeviceRemoved = fn;
+}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const headers = baseHeaders();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
@@ -49,11 +95,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     throw new ApiError(0, 'network', 'Cannot reach TableBill. Check that it is running and you are on the same Wi-Fi.');
   }
-  if (res.status === 401) {
-    setToken('');
-    onUnauthorized();
-  }
   const type = res.headers.get('content-type') || '';
+  if (res.status === 401) {
+    const j = type.includes('json') ? await res.clone().json().catch(() => null) : null;
+    if (j?.error === 'device_not_approved') onDeviceRemoved();
+    else {
+      setToken('');
+      onUnauthorized();
+    }
+  }
   if (!res.ok) {
     let kind = 'error';
     let message = res.statusText || 'Something went wrong';
@@ -87,7 +137,7 @@ export function subscribe(fn: (e: { event: string; data: any }) => void): () => 
       ctrl = new AbortController();
       try {
         const res = await fetch('/api/events', {
-          headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' },
+          headers: { ...baseHeaders(), Accept: 'text/event-stream' },
           signal: ctrl.signal,
         });
         if (!res.ok || !res.body) throw new Error('stream');

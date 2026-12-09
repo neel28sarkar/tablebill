@@ -159,14 +159,14 @@
           </div>
           <span class="hint">{qrMsg || 'Upload a photo or screenshot of your shop UPI QR and TableBill reads the ID from it.'}</span>
         </label>
-        <Switch bind:checked={gst} label="Charge GST on bills" hint="Split equally into CGST and SGST" />
+        <Switch bind:checked={gst} label="Charge GST on bills" hint="Only if you are GST-registered. Not registered? Leave this off — TableBill works fully without a GSTIN." />
         {#if gst}
           <div class="grid2">
             <label class="lbl"><span>GST rate (%)</span><input class="field" bind:value={gstRate} inputmode="decimal" /></label>
-            <label class="lbl"><span>GSTIN</span><input class="field mono" bind:value={gstin} maxlength="15" placeholder="15 characters" /></label>
+            <label class="lbl"><span>GSTIN (needed to charge GST)</span><input class="field mono" bind:value={gstin} maxlength="15" placeholder="15 characters" /></label>
           </div>
         {/if}
-        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={busy} onclick={finish}>Start using TableBill</button></div>
+        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={busy || (gst && gstin.trim().length !== 15)} onclick={finish}>Start using TableBill</button></div>
       </div>
     {/if}
   </div>

@@ -28,6 +28,7 @@ pub fn router() -> Router<Shared> {
         .route("/bills/{id}/pdf", get(bill_pdf))
         .route("/bills/by-number/{number}", get(bill_by_number))
         .route("/bills/{id}/payments", post(record_payment))
+        .route("/credit-notes", get(credit_notes))
         .route("/reports/sales", get(sales))
 }
 
@@ -128,4 +129,10 @@ async fn sales(e: Extension, Query(q): Query<RangeQ>) -> R<SalesReport> {
     e.require("reports:read")?;
     let (from, to) = range(q.from, q.to);
     Ok(Json(run(move || e.store.sales_report(&from, &to)).await?))
+}
+
+async fn credit_notes(e: Extension, Query(q): Query<RangeQ>) -> R<Vec<CreditNote>> {
+    e.require("bills:read")?;
+    let (from, to) = range(q.from, q.to);
+    Ok(Json(run(move || e.store.credit_notes(&from, &to)).await?))
 }

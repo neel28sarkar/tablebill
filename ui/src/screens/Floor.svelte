@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { app, go, fail, isOwner } from '../lib/app.svelte';
+  import { app, go, fail, isOwner, loadSettings } from '../lib/app.svelte';
   import { rupees, since } from '../lib/format';
   import Icon from '../components/Icon.svelte';
 
@@ -26,36 +26,115 @@
     return () => clearInterval(t);
   });
 
+  const f = $derived(app.settings?.features || {});
+  const takeaways = $derived(floor.filter((t) => t.takeaway));
   const sections = $derived.by(() => {
     const m = new Map<string, any[]>();
-    for (const t of floor) {
+    if (f.dine_in_enabled === false) return [];
+    for (const t of floor.filter((x) => !x.takeaway)) {
       const k = t.table.section || '';
       if (!m.has(k)) m.set(k, []);
       m.get(k)!.push(t);
     }
     return [...m.entries()];
   });
-  const busy = $derived(floor.filter((t) => t.order_id));
-  const running = $derived(busy.reduce((a, t) => a + t.amount, 0));
+  const busy = $derived(floor.filter((t) => t.order_id && !t.takeaway));
+  let starting = $state(false);
+  async function newTakeaway() {
+    starting = true;
+    try {
+      const o = await api.post('/takeaway');
+      go('/table/' + o.table_id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      starting = false;
+    }
+  }
+
+  // ---------- Getting started checklist (owner) ----------
+  let menuCount = $state<number | null>(null);
+  let userCount = $state<number | null>(null);
+  $effect(() => {
+    if (!isOwner() || app.settings?.onboarding?.checklist_hidden) return;
+    api.get('/menu?all=1').then((m) => (menuCount = m.length)).catch(() => {});
+    api.get('/users').then((u) => (userCount = u.length)).catch(() => {});
+  });
+  const steps = $derived.by(() => {
+    const st = app.settings;
+    if (!st) return [];
+    return [
+      { done: !!st.business?.address_line1, label: 'Add your address (and GSTIN / FSSAI number if you have them)', path: '/settings/restaurant' },
+      { done: (menuCount ?? 0) > 0, label: 'Add your menu (or import it from Excel)', path: '/menu' },
+      { done: !!st.onboarding?.printer_tested, label: 'Choose your printer and print a test page', path: '/settings/printing' },
+      { done: !!st.upi?.vpa && !!st.onboarding?.upi_checked, label: 'Add your UPI ID and check the ₹1 test QR', path: '/settings/payments' },
+      { done: (userCount ?? 0) > 1, label: 'Add your staff and their PINs', path: '/settings/people' },
+    ];
+  });
+  const showChecklist = $derived(
+    isOwner() && !app.settings?.practice && !app.settings?.onboarding?.checklist_hidden && menuCount !== null && steps.some((x) => !x.done),
+  );
+  async function hideChecklist() {
+    try {
+      await api.post('/onboarding/checklist_hidden');
+      await loadSettings();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  const running = $derived(floor.filter((t) => t.order_id).reduce((a, t) => a + t.amount, 0));
 </script>
 
 <div class="page-pad">
   <header class="top">
     <div>
-      <h1>Tables</h1>
+      <h1>{f.dine_in_enabled === false ? 'Orders' : 'Tables'}</h1>
       <p class="muted">
-        {busy.length} of {floor.length} occupied{#if busy.length} · running {rupees(running)}{/if}
+        {#if f.dine_in_enabled !== false}{busy.length} of {floor.length - takeaways.length} tables occupied{/if}{#if takeaways.length}{f.dine_in_enabled !== false ? ' · ' : ''}{takeaways.length} takeaway{/if}{#if running} · running {rupees(running)}{/if}
       </p>
     </div>
+    {#if f.takeaway_enabled !== false}
+      <button class="btn primary big" data-tour="takeaway" disabled={starting} onclick={newTakeaway} title="Start an order with no table (parcel / counter)"><Icon name="plus" />New takeaway</button>
+    {/if}
     <span class="spacer"></span>
-    <div class="legend small muted">
+    <div class="legend small muted" data-tour="legend">
       <span><i class="dot free"></i>Free</span>
       <span><i class="dot busy"></i>Occupied</span>
       {#if app.settings?.features?.kot_enabled}<span><i class="dot kot"></i>Not sent to kitchen</span>{/if}
     </div>
   </header>
 
-  {#if loaded && floor.length === 0}
+  {#if showChecklist}
+    <div class="card checklist" data-tour="checklist">
+      <div class="row">
+        <h3 class="grow">Getting started · {steps.filter((x) => x.done).length} of {steps.length} done</h3>
+        <button class="btn ghost" onclick={hideChecklist} title="Hide this list">Hide</button>
+      </div>
+      <div class="bar"><span style="width:{(steps.filter((x) => x.done).length / steps.length) * 100}%"></span></div>
+      {#each steps as st}
+        <button class="step" class:done={st.done} onclick={() => go(st.path)}>
+          <span class="tick">{#if st.done}<Icon name="check" size={14} />{/if}</span>
+          <span class="grow">{st.label}</span>
+          {#if !st.done}<Icon name="chevron" size={16} />{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if takeaways.length}
+    <div class="section-title">Takeaway</div>
+    <div class="grid" style="margin-bottom:8px">
+      {#each takeaways as t (t.order_id)}
+        <button class="tile occupied takeaway" class:kot={t.pending_kot > 0 && f.kot_enabled} onclick={() => go('/table/' + t.table.id)}>
+          <div class="row"><span class="tname">{t.table.name}</span><span class="spacer"></span><span class="badge busy">Takeaway</span></div>
+          <div class="amt num">{rupees(t.amount)}</div>
+          <div class="row small"><span class="muted">{t.items} item{t.items === 1 ? '' : 's'}</span><span class="spacer"></span><span class="muted" data-now={now}>{since(t.opened_at)}</span></div>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if loaded && floor.length === 0 && f.dine_in_enabled !== false && f.takeaway_enabled === false}
     <div class="empty card">
       <div class="big">🍽️</div>
       <p>No tables yet.</p>
@@ -63,12 +142,12 @@
     </div>
   {/if}
 
-  {#each sections as [name, tables] (name)}
+  {#each sections as [name, tables], si (name)}
     {#if sections.length > 1 || name}<div class="section-title">{name || 'Main area'}</div>{/if}
     <div class="grid">
-      {#each tables as t (t.table.id)}
+      {#each tables as t, ti (t.table.id)}
         {@const occupied = !!t.order_id}
-        <button class="tile" class:occupied class:kot={t.pending_kot > 0 && app.settings?.features?.kot_enabled} onclick={() => go('/table/' + t.table.id)}>
+        <button data-tour={si === 0 && ti === 0 ? 'table-tile' : undefined} class="tile" class:occupied class:kot={t.pending_kot > 0 && app.settings?.features?.kot_enabled} onclick={() => go('/table/' + t.table.id)}>
           <div class="row">
             <span class="tname">{t.table.name}</span>
             <span class="spacer"></span>
@@ -105,6 +184,57 @@
     gap: 12px;
     margin-bottom: 14px;
     flex-wrap: wrap;
+  }
+  .checklist {
+    padding: 14px 16px 8px;
+    margin-bottom: 18px;
+    border-left: 4px solid var(--accent);
+  }
+  .checklist .bar {
+    height: 6px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    margin: 8px 0 6px;
+    overflow: hidden;
+  }
+  .checklist .bar span {
+    display: block;
+    height: 100%;
+    background: var(--ok);
+    transition: width 0.4s;
+  }
+  .step {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: none;
+    background: none;
+    padding: 8px 4px;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--r-md);
+  }
+  .step:hover {
+    background: var(--surface-hover);
+  }
+  .step.done {
+    color: var(--text-3);
+    text-decoration: line-through;
+  }
+  .tick {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid var(--border-strong);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .step.done .tick {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: #fff;
   }
   .legend {
     display: flex;
@@ -176,6 +306,9 @@
     bottom: 0;
     width: 4px;
     background: var(--accent);
+  }
+  .tile.takeaway {
+    border-style: dashed;
   }
   .tile.kot::before {
     background: var(--warn);

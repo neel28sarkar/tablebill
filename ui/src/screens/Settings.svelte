@@ -17,7 +17,8 @@
     ['bill', 'Bill, tax & discounts', 'percent'],
     ['payments', 'UPI payments', 'upi'],
     ['printing', 'Printing', 'print'],
-    ['devices', 'Waiter phones', 'phone'],
+    ['accounting', 'Accounting (Tally)', 'reports'],
+    ['devices', 'Waiter phones & kitchen', 'phone'],
     ['email', 'Email', 'mail'],
     ['people', 'People & PINs', 'people'],
     ['appearance', 'Appearance', 'palette'],
@@ -49,6 +50,8 @@
       s = JSON.parse(JSON.stringify(app.settings));
       applyAppearance(app.settings.appearance);
       toast('Settings saved', 'ok');
+      // Phone access may have been switched on/off: refresh addresses shortly.
+      setTimeout(refreshStatus, 1500);
     } catch (e) {
       fail(e);
     } finally {
@@ -233,7 +236,48 @@
     }
   }
 
+  // ---------- phones & certificate ----------
+  let devices = $state<any[]>([]);
+  async function refreshStatus() {
+    try {
+      app.status = await api.get('/status');
+    } catch {}
+  }
+  async function loadDevices() {
+    await refreshStatus();
+    if (app.settings.devices.lan_enabled) devices = await api.get('/devices');
+  }
+  async function decideDevice(d: any, approve: boolean) {
+    if (!approve && d.status === 'approved' && !confirm(`Remove ${d.name}? It will stop working at once and must ask again.`)) return;
+    try {
+      await api.post(`/devices/${d.id}/${approve ? 'approve' : 'remove'}`);
+      loadDevices();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function replaceCertificate() {
+    if (!confirm('Make a new Wi-Fi certificate?\n\nDo this only if you think the old one was copied. Every phone and tablet must then install the new certificate again (the set-up page shows how).')) return;
+    try {
+      await api.post('/devices/certificate/replace');
+      toast('New certificate made. Set up each phone again.', 'ok', 6000);
+      setTimeout(loadDevices, 1500);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function onLive(e: Event) {
+    const ev = (e as CustomEvent).detail?.event as string;
+    if (current === 'devices' && ev?.startsWith('device.')) loadDevices().catch(() => {});
+  }
   $effect(() => {
+    window.addEventListener('tablebill', onLive);
+    return () => window.removeEventListener('tablebill', onLive);
+  });
+  const ago = (iso: string | null) => (iso ? dateTime(iso) : 'never');
+
+  $effect(() => {
+    if (current === 'devices') loadDevices().catch(fail);
     if (current === 'tables') loadTables().catch(fail);
     if (current === 'printing') loadPrinters();
     if (current === 'people') loadUsers().catch(fail);
@@ -252,7 +296,7 @@
     {/each}
   </aside>
 
-  <section class="main">
+  <section class="main" data-tour="settings-main">
     <select class="field phone-tabs" value={current} onchange={(e) => go('/settings/' + (e.target as HTMLSelectElement).value)}>
       {#each tabs as [id, label]}<option value={id}>{label}</option>{/each}
     </select>
@@ -274,7 +318,7 @@
         <div class="grid2">
           <label class="lbl"><span>Phone</span><input class="field" bind:value={s.business.phone} /></label>
           <label class="lbl"><span>Email</span><input class="field" type="email" bind:value={s.business.email} /></label>
-          <label class="lbl"><span>GSTIN (if registered)</span><input class="field mono" maxlength="15" bind:value={s.business.gstin} /></label>
+          <label class="lbl"><span>GSTIN (optional — only if GST-registered)</span><input class="field mono" maxlength="15" bind:value={s.business.gstin} /></label>
           <label class="lbl"><span>FSSAI licence number</span><input class="field mono" maxlength="14" bind:value={s.business.fssai} /></label>
         </div>
         <label class="lbl"><span>Message at the bottom of the bill</span><textarea class="field" rows="2" bind:value={s.business.footer} placeholder="Thank you! Visit again"></textarea></label>
@@ -314,14 +358,14 @@
       <p class="muted">Switch on only what you use.</p>
       <div class="section-title">GST</div>
       <div class="card pad stack">
-        <Switch bind:checked={s.features.gst_enabled} label="Charge GST" hint="Shown on the bill as CGST + SGST (half each)" />
+        <Switch bind:checked={s.features.gst_enabled} label="Charge GST" hint="Only for GST-registered businesses (needs your GSTIN). Shown as CGST + SGST. Not registered? Leave it off — bills print as a plain BILL." />
         {#if s.features.gst_enabled}
           <div class="grid2">
             <label class="lbl"><span>GST rate %</span><input class="field num" inputmode="decimal" bind:value={gstPct} /></label>
             <div></div>
           </div>
           <Switch bind:checked={s.features.prices_include_gst} label="Menu prices already include GST" />
-          {#if !s.business.gstin}<p class="small" style="color:var(--warn)">Add your GSTIN under Restaurant so it prints on the bill.</p>{/if}
+          {#if !s.business.gstin}<p class="small" style="color:var(--warn)">Add your GSTIN under Restaurant first — GST can't be charged without it.</p>{/if}
         {/if}
       </div>
       <div class="section-title">Service charge</div>
@@ -339,9 +383,32 @@
           <Switch bind:checked={s.features.staff_can_discount} label="Staff can give discounts" hint="Otherwise only the owner can. Every discount is recorded in the activity log." />
         {/if}
       </div>
+      <div class="section-title">Correcting printed bills</div>
+      <div class="card pad stack">
+        <div class="lbl"><span>A printed bill can be revised…</span>
+          <div class="seg">
+            <button class:on={s.features.revise_window === 'before_payment'} onclick={() => (s.features.revise_window = 'before_payment')}>Before payment</button>
+            <button class:on={s.features.revise_window === 'same_day'} onclick={() => (s.features.revise_window = 'same_day')}>Same day</button>
+            <button class:on={s.features.revise_window === 'until_exported'} onclick={() => (s.features.revise_window = 'until_exported')}>Until sent to Tally</button>
+          </div>
+          <span class="hint">Revising keeps the printed copy unchanged and prints a new copy marked "Rev 1". After this window, use a credit note.</span>
+        </div>
+        <Switch bind:checked={s.features.staff_can_revise} label="Staff can revise bills" hint="Otherwise only the owner can. Every revision is recorded in the activity log." />
+      </div>
+      <div class="section-title">How you serve</div>
+      <div class="card pad stack">
+        <Switch bind:checked={s.features.dine_in_enabled} label="Tables (dine-in)" hint="Switch off for a counter-only café with no tables." />
+        <Switch bind:checked={s.features.takeaway_enabled} label="Takeaway" hint="Orders with no table — each gets a token number for the day (Takeaway #12). No service charge by default." />
+      </div>
       <div class="section-title">Other</div>
       <div class="card pad stack">
-        <Switch bind:checked={s.features.kot_enabled} label="Kitchen tickets (KOT)" hint="Print new items for the kitchen before billing" />
+        <Switch bind:checked={s.features.kot_enabled} label="Kitchen tickets (KOT)" hint="Send new items to the kitchen before billing" />
+        {#if s.features.kot_enabled}
+          <Switch bind:checked={s.features.kitchen_screen} label="Kitchen screen" hint="Show KOTs on a tablet or phone in the kitchen; the cook taps Ready and the waiter is told. Set it up under Waiter phones & kitchen." />
+          {#if s.features.kitchen_screen}
+            <Switch bind:checked={s.features.kot_print} label="Also print KOT slips" hint="Switch off to use only the kitchen screen." />
+          {/if}
+        {/if}
         <Switch bind:checked={s.features.round_off} label="Round the total to the nearest rupee" />
         <Switch bind:checked={s.features.reports_enabled} label="Reports" />
       </div>
@@ -381,7 +448,9 @@
         {/if}
         {#if s.upi.vpa}
           <div class="row"><div class="qrprev">{@html qrSvg(`upi://pay?pa=${s.upi.vpa.trim()}&pn=${encodeURIComponent(s.upi.payee_name || s.business.name)}&am=1.00&cu=INR&tn=${encodeURIComponent('TableBill test')}` + (s.upi.merchant ? `&tr=TEST${Date.now() % 100000}` + (/^\d{4}$/.test(s.upi.mcc) ? `&mc=${s.upi.mcc}` : '') : ''))}</div>
-            <p class="small muted">Test QR for ₹1, made exactly like a bill QR. Scan it with a <b>different</b> phone (not the one linked to this UPI ID) and check the right name opens. You can pay the ₹1 to confirm it works end to end.</p></div>
+            <div class="stack" style="gap:8px"><p class="small muted" style="margin:0">Test QR for ₹1, made exactly like a bill QR. Scan it with a <b>different</b> phone (not the one linked to this UPI ID) and check the right name opens. You can pay the ₹1 to confirm it works end to end.</p>
+            {#if app.settings.onboarding?.upi_checked}<span class="badge ok">Checked</span>{:else}<button class="btn" style="align-self:flex-start" onclick={async () => { await api.post('/onboarding/upi_checked'); await loadSettings(); toast('Marked as checked', 'ok'); }}><Icon name="check" />It opened the right account</button>{/if}
+            </div></div>
         {/if}
       </div>
     {:else if current === 'printing'}
@@ -439,26 +508,113 @@
           <label class="lbl"><span>Blank lines before cutting</span><input class="field" type="number" min="0" max="10" bind:value={s.printing.feed_lines} /></label>
         </div>
       </div>
+    {:else if current === 'accounting'}
+      <h2>Accounting (Tally)</h2>
+      <p class="muted">Send bills and credit notes to TallyPrime / Tally.ERP 9 from <b>Reports → Send to accounting</b>. Each bill is sent only once.</p>
+      <div class="section-title">Connection</div>
+      <div class="card pad stack">
+        <div class="grid2">
+          <label class="lbl"><span>Tally address</span><input class="field mono" bind:value={s.tally.host} placeholder="127.0.0.1:9000" />
+            <span class="hint">Same computer: 127.0.0.1:9000. Tally on another PC: that PC's IP, e.g. 192.168.1.10:9000.</span></label>
+          <label class="lbl"><span>Company name in Tally (optional)</span><input class="field" bind:value={s.tally.company} placeholder="The company open in Tally" /></label>
+        </div>
+        <p class="hint">In TallyPrime: F1 Help → Settings → Connectivity → “TallyPrime acts as” <b>Server</b>, port <b>9000</b>. Or use “Save XML file” and import it in Tally (Import → Transactions) — no connection needed.</p>
+      </div>
+      <div class="section-title">Vouchers</div>
+      <div class="card pad stack">
+        <div class="seg">
+          <button class:on={s.tally.voucher_mode === 'per_bill'} onclick={() => (s.tally.voucher_mode = 'per_bill')}>One voucher per bill</button>
+          <button class:on={s.tally.voucher_mode === 'daily'} onclick={() => (s.tally.voucher_mode = 'daily')}>Daily summary</button>
+        </div>
+        <span class="hint">{s.tally.voucher_mode === 'daily' ? 'One Sales voucher per day for each payment mode (Cash, UPI, Card). Keeps Tally light for busy cafés.' : 'Every bill becomes its own Sales voucher with the same number. Best for matching GST returns bill by bill.'}</span>
+        <div class="grid2">
+          <label class="lbl"><span>Sales voucher type</span><input class="field" bind:value={s.tally.sales_voucher_type} /></label>
+          <label class="lbl"><span>Credit note voucher type</span><input class="field" bind:value={s.tally.credit_note_voucher_type} /></label>
+        </div>
+        <Switch bind:checked={s.tally.include_unpaid} label="Also send bills not paid yet" hint="They go to the 'Not paid yet' ledger. Otherwise they wait until paid." />
+        <Switch bind:checked={s.tally.include_cancelled} label="Send cancelled bills as cancelled vouchers" hint="Keeps the bill number series complete in Tally." />
+      </div>
+      <div class="section-title">Ledger names (must match Tally exactly)</div>
+      <div class="card pad">
+        <div class="grid2">
+          {#each [['sales', 'Sales', 'Under Sales Accounts'], ['cgst', 'Output CGST', 'Duties & Taxes'], ['sgst', 'Output SGST', 'Duties & Taxes'], ['service_charge', 'Service charge', 'Income'], ['discount', 'Discount', 'Expense · leave empty to net it off sales'], ['round_off', 'Round off', 'Indirect expense/income'], ['cash', 'Cash payments', 'Cash-in-hand'], ['upi', 'UPI payments', 'Usually your bank account'], ['card', 'Card payments', 'Bank / card settlement'], ['other', 'Other payments', ''], ['unpaid', 'Not paid yet', 'Sundry debtors']] as [k, label, hint]}
+            <label class="lbl"><span>{label}</span><input class="field" bind:value={s.tally.ledgers[k]} />{#if hint}<span class="hint">{hint}</span>{/if}</label>
+          {/each}
+        </div>
+      </div>
     {:else if current === 'devices'}
-      <h2>Waiter phones & tablets</h2>
-      <p class="muted">Let staff take orders on their phones. Orders show up on this computer instantly. Phones must be on the <b>same Wi-Fi</b> as this computer; each person signs in with their own PIN.</p>
+      <h2>Waiter phones & kitchen screen</h2>
+      <p class="muted">Let staff take orders on Android phones, iPhones and iPads, and show KOTs on a kitchen tablet. Everything stays on this restaurant's Wi-Fi and is <b>encrypted</b> — no internet needed. Each phone is approved by you once, and each person signs in with their own PIN.</p>
       <div class="card pad stack">
         <Switch bind:checked={s.devices.lan_enabled} label="Allow phones and tablets on this Wi-Fi" />
         {#if app.settings.devices.lan_enabled && app.status?.lan_urls?.length}
           <div class="row wrap" style="gap:20px;align-items:flex-start">
             <div class="qrprev big">{@html qrSvg(app.status.lan_urls[0])}</div>
-            <div class="stack" style="gap:6px">
-              <b>Scan with the phone's camera</b>
-              <span class="muted">or type this address in its browser:</span>
-              {#each app.status.lan_urls as u}<span class="mono">{u}</span>{/each}
-              <span class="hint">Tip: “Add to Home screen” in the phone's browser makes it open like an app.</span>
+            <div class="stack" style="gap:6px;flex:1;min-width:240px">
+              <b>Set up a phone or tablet</b>
+              <ol class="steps">
+                <li>Scan this code with its camera (or type <span class="mono">{app.status.lan_urls[0]}</span> in Chrome / Safari).</li>
+                <li>Install the certificate once — the page shows the steps for Android and iPhone/iPad.</li>
+                <li>Tap <b>Ask for approval</b> on the phone, then <b>Approve</b> here.</li>
+                <li>Optional: <b>Add to Home screen</b> so it opens like an app.</li>
+              </ol>
+              {#if app.status.certificate}
+                <span>Check code on the phone: <b class="mono">{app.status.certificate.short}</b></span>
+              {/if}
+              <span class="hint">Use a router <b>Guest</b> Wi-Fi for customers, and keep this Wi-Fi password for staff only.</span>
             </div>
           </div>
-        {:else if s.devices.lan_enabled}
-          <p class="hint">Press Save, then the address and QR code appear here.</p>
+        {:else if s.devices.lan_enabled && !app.settings.devices.lan_enabled}
+          <p class="hint">Press Save, then the QR code appears here.</p>
+        {:else if app.settings.devices.lan_enabled}
+          <p class="hint">No Wi-Fi address found. Connect this computer to the restaurant Wi-Fi (or a network cable to the router).</p>
         {/if}
         <p class="hint">Windows may ask once whether to allow TableBill on private networks — choose Allow.</p>
       </div>
+      {#if app.settings.devices.lan_enabled}
+        <div class="section-title">Phones and tablets</div>
+        <div class="card">
+          {#if devices.length === 0}
+            <p class="pad muted" style="margin:0">No phones yet.</p>
+          {:else}
+            <div class="list">
+              {#each devices as d (d.id)}
+                <div class="item">
+                  <Icon name="phone" />
+                  <div class="grow">
+                    <div>{d.name} {#if d.status === 'pending'}<span class="badge warn">Waiting · code {d.code}</span>{/if}</div>
+                    <div class="faint small">{d.status === 'approved' ? 'Last used ' + ago(d.last_seen) : 'Asked ' + ago(d.created_at)} · {d.ip}</div>
+                  </div>
+                  {#if d.status === 'pending'}
+                    <button class="btn" onclick={() => decideDevice(d, false)}>Refuse</button>
+                    <button class="btn primary" onclick={() => decideDevice(d, true)}>Approve</button>
+                  {:else}
+                    <button class="btn danger" onclick={() => decideDevice(d, false)}>Remove</button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+        <p class="hint">Lost a phone or a staff member left? Remove the phone here — it stops working at once. Also change that person's PIN under People & PINs.</p>
+        <div class="section-title">Kitchen screen</div>
+        <div class="card pad stack">
+          {#if s.features.kot_enabled && s.features.kitchen_screen}
+            <p style="margin:0">On the kitchen tablet: set it up as above, then sign in as a person with the <b>Kitchen</b> role (add one under People & PINs). It only ever sees KOTs — never bills, cash or reports.</p>
+          {:else}
+            <p style="margin:0" class="muted">Switch on <b>Kitchen tickets (KOT)</b> and <b>Kitchen screen</b> under Bill, tax & discounts to use a kitchen tablet.</p>
+          {/if}
+        </div>
+        {#if app.status?.certificate}
+          <div class="section-title">Encryption certificate</div>
+          <div class="card pad stack">
+            <span>Name: <b>{app.status.certificate.name}</b></span>
+            <span class="hint mono" style="word-break:break-all">SHA-256 {app.status.certificate.fingerprint}</span>
+            <span class="hint">Made by TableBill on this computer and kept in its encrypted data. It can only vouch for addresses on this Wi-Fi, never for any website.</span>
+            <div class="row"><span class="spacer"></span><button class="btn danger" onclick={replaceCertificate}>Replace certificate…</button></div>
+          </div>
+        {/if}
+      {/if}
     {:else if current === 'email'}
       <h2>Email</h2>
       <p class="muted">Send bills as PDF from your own email account.</p>
@@ -480,14 +636,14 @@
     {:else if current === 'people'}
       {#if isOwner()}
         <h2>People & PINs</h2>
-        <p class="muted"><b>Owners</b> can change settings, the menu and cancel bills. <b>Staff</b> take orders, print bills and record payments.</p>
+        <p class="muted"><b>Owners</b> can change settings, the menu and cancel bills. <b>Staff</b> take orders, print bills and record payments. <b>Kitchen</b> only sees the kitchen screen.</p>
         <div class="card">
           <div class="list">
             {#each users as u (u.id)}
               <div class="item click" onclick={() => (userEdit = { ...u, pin: '' })} onkeydown={() => {}} role="button" tabindex="0">
                 <div class="avatar">{u.name[0]}</div>
                 <span class="grow">{u.name}{#if !u.active} <span class="badge">Removed</span>{/if}</span>
-                <span class="badge {u.role === 'owner' ? 'busy' : ''}">{u.role === 'owner' ? 'Owner' : 'Staff'}</span>
+                <span class="badge {u.role === 'owner' ? 'busy' : ''}">{u.role === 'owner' ? 'Owner' : u.role === 'kitchen' ? 'Kitchen' : 'Staff'}</span>
               </div>
             {/each}
           </div>
@@ -574,7 +730,7 @@
       </div>
     {:else if current === 'extensions'}
       <h2>Extensions</h2>
-      <p class="muted">Connect other tools — payment gateways, WhatsApp senders, accounting — built by developers on TableBill's open API. Each extension only gets the permissions you tick. <a href="https://github.com/tablebill/tablebill/blob/main/docs/EXTENDING.md" target="_blank" rel="noopener">Developer guide</a></p>
+      <p class="muted">Connect other tools — payment gateways, WhatsApp senders, accounting — built by developers on TableBill's open API. Each extension only gets the permissions you tick. <a href="https://github.com/neel28sarkar/tablebill/blob/main/docs/EXTENDING.md" target="_blank" rel="noopener">Developer guide</a></p>
       <div class="section-title">Extension keys</div>
       <div class="card">
         <div class="list">
@@ -603,7 +759,7 @@
         <div class="row"><img src="/icon.svg" alt="" width="48" height="48" /><div><b>TableBill {app.status?.version}</b><br /><span class="muted">Free, open-source billing for restaurants and cafés</span></div></div>
         <p>Licensed under the Apache License 2.0. Your data stays on your computer, encrypted.</p>
         <p class="muted small">Data folder: <span class="mono">{app.status?.data_dir || '—'}</span></p>
-        <p><a href="https://github.com/tablebill/tablebill" target="_blank" rel="noopener">github.com/tablebill/tablebill</a></p>
+        <p><a href="https://github.com/neel28sarkar/tablebill" target="_blank" rel="noopener">github.com/neel28sarkar/tablebill</a></p>
       </div>
     {/if}
 
@@ -642,7 +798,7 @@
     <div class="stack">
       <label class="lbl"><span>Name</span><input class="field" bind:value={userEdit.name} maxlength="40" /></label>
       <div class="lbl"><span>Role</span>
-        <div class="seg"><button class:on={userEdit.role === 'staff'} onclick={() => (userEdit.role = 'staff')}>Staff</button><button class:on={userEdit.role === 'owner'} onclick={() => (userEdit.role = 'owner')}>Owner</button></div>
+        <div class="seg"><button class:on={userEdit.role === 'staff'} onclick={() => (userEdit.role = 'staff')}>Staff</button><button class:on={userEdit.role === 'kitchen'} onclick={() => (userEdit.role = 'kitchen')}>Kitchen</button><button class:on={userEdit.role === 'owner'} onclick={() => (userEdit.role = 'owner')}>Owner</button></div>
       </div>
       <label class="lbl"><span>{userEdit.id ? 'New PIN (leave empty to keep)' : 'PIN (4–8 digits)'}</span><input class="field" type="password" inputmode="numeric" maxlength="8" bind:value={userEdit.pin} autocomplete="new-password" /></label>
       {#if userEdit.id}<Switch bind:checked={userEdit.active} label="Can sign in" />{/if}
@@ -839,5 +995,12 @@
     .main {
       padding: 16px 12px 100px;
     }
+  }
+  .steps {
+    margin: 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
 </style>

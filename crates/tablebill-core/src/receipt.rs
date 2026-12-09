@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use crate::model::{Bill, BillStatus, SalesReport};
+use crate::model::{Bill, BillStatus, CreditNote, SalesReport};
 use crate::money::{self, Paise};
 use crate::settings::Settings;
 use crate::upi;
@@ -261,22 +261,42 @@ fn header(s: &Settings, blocks: &mut Vec<Block>) {
 pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     let cols = s.printing.columns();
     let mut b = Vec::new();
+    practice_banner(s, &mut b);
     header(s, &mut b);
     b.push(Block::Rule { ch: '-' });
     let title = if bill.status == BillStatus::Cancelled {
         "CANCELLED BILL"
-    } else if bill.gst_rate_bp > 0 {
+    } else if bill.gst_rate_bp > 0 && !s.business.gstin.trim().is_empty() {
         "TAX INVOICE"
     } else {
         "BILL"
     };
     b.push(text(title, Align::Center, true, false));
+    if bill.superseded_by.is_some() {
+        b.push(text(
+            "OLD COPY - REPLACED BY A REVISED BILL",
+            Align::Center,
+            true,
+            false,
+        ));
+    } else if bill.revision > 0 {
+        b.push(text(
+            format!("REVISED BILL (Rev {})", bill.revision),
+            Align::Center,
+            true,
+            false,
+        ));
+    }
     if duplicate {
         b.push(text("(DUPLICATE COPY)", Align::Center, false, false));
     }
     b.push(row(
-        format!("Bill No: {}", bill.number),
-        format!("Table: {}", bill.table_name),
+        format!("Bill No: {}", bill.display_number()),
+        if bill.order_kind == "takeaway" {
+            bill.table_name.to_uppercase()
+        } else {
+            format!("Table: {}", bill.table_name)
+        },
     ));
     let guests = bill
         .guests
@@ -288,6 +308,10 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     ));
     if let Some(by) = &bill.created_by {
         b.push(row(format!("Billed by: {by}"), ""));
+    }
+    if let (Some(at), Some(reason)) = (&bill.revised_at, &bill.revise_reason) {
+        b.push(row(format!("Revised: {}", display_time(at)), ""));
+        b.push(text(format!("Reason: {reason}"), Align::Left, false, false));
     }
     if let Some(name) = bill.customer_name.as_ref().filter(|n| !n.is_empty()) {
         b.push(row(format!("Customer: {name}"), ""));
@@ -383,6 +407,8 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
         }
         BillStatus::Unpaid => {
             if s.upi.enabled
+                && !s.practice
+                && bill.superseded_by.is_none()
                 && s.printing.print_qr
                 && upi::is_valid_vpa(&s.upi.vpa)
                 && bill.total > 0
@@ -398,7 +424,7 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
                         &s.upi.vpa,
                         payee,
                         bill.total,
-                        &bill.number,
+                        &bill.display_number(),
                         &s.upi.mcc,
                         s.upi.merchant,
                     ),
@@ -427,6 +453,68 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
             b.push(text(l.trim(), Align::Center, false, false));
         }
     }
+    practice_banner(s, &mut b);
+    Receipt {
+        columns: cols,
+        paper_width_mm: s.printing.paper_width_mm,
+        blocks: b,
+    }
+}
+
+fn practice_banner(s: &Settings, b: &mut Vec<Block>) {
+    if s.practice {
+        b.push(Block::Rule { ch: '*' });
+        b.push(text("PRACTICE - NOT A BILL", Align::Center, true, false));
+        b.push(Block::Rule { ch: '*' });
+    }
+}
+
+/// A credit note (money given back against a bill).
+pub fn credit_note(s: &Settings, cn: &CreditNote) -> Receipt {
+    let cols = s.printing.columns();
+    let mut b = Vec::new();
+    practice_banner(s, &mut b);
+    header(s, &mut b);
+    b.push(Block::Rule { ch: '-' });
+    b.push(text("CREDIT NOTE", Align::Center, true, false));
+    b.push(row(format!("No: {}", cn.number), ""));
+    b.push(row(format!("Date: {}", display_time(&cn.created_at)), ""));
+    b.push(row(format!("Against bill: {}", cn.bill_number), ""));
+    b.push(text(
+        format!("Reason: {}", cn.reason),
+        Align::Left,
+        false,
+        false,
+    ));
+    b.push(Block::Rule { ch: '-' });
+    if cn.gst_rate_bp > 0 {
+        let half = money::bp_label(cn.gst_rate_bp / 2);
+        b.push(row("Taxable value", money::format(cn.taxable)));
+        b.push(row(format!("CGST {half}%"), money::format(cn.cgst)));
+        b.push(row(format!("SGST {half}%"), money::format(cn.sgst)));
+    }
+    b.push(Block::Rule { ch: '=' });
+    b.push(Block::Row {
+        left: "AMOUNT RETURNED".into(),
+        right: format!("₹ {}", money::format(cn.total)),
+        bold: true,
+        tall: true,
+    });
+    b.push(Block::Rule { ch: '=' });
+    b.push(text(
+        format!("Refunded by {}", cn.refund_mode.to_uppercase()),
+        Align::Center,
+        false,
+        false,
+    ));
+    b.push(Block::Blank);
+    b.push(text(
+        "Customer signature: ____________",
+        Align::Left,
+        false,
+        false,
+    ));
+    practice_banner(s, &mut b);
     Receipt {
         columns: cols,
         paper_width_mm: s.printing.paper_width_mm,
@@ -435,7 +523,7 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
 }
 
 /// One line on a kitchen ticket. Negative qty = cancelled.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct KotLine {
     pub name: String,
     pub qty: i64,
@@ -451,12 +539,23 @@ pub fn kot(
     lines: &[KotLine],
 ) -> Receipt {
     let cols = s.printing.columns();
-    let mut b = vec![
+    let mut b = Vec::new();
+    practice_banner(s, &mut b);
+    b.extend([
         text(format!("KOT #{kot_no}"), Align::Center, true, true),
-        text(format!("TABLE {table}"), Align::Center, true, true),
+        text(
+            if table.starts_with("Takeaway") {
+                table.to_uppercase()
+            } else {
+                format!("TABLE {table}")
+            },
+            Align::Center,
+            true,
+            true,
+        ),
         row(display_time(at), by.unwrap_or("").to_string()),
         Block::Rule { ch: '-' },
-    ];
+    ]);
     for l in lines {
         let label = if l.qty < 0 {
             format!("CANCEL {} x {}", -l.qty, l.name)

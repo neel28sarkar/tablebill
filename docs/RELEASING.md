@@ -3,11 +3,14 @@
 1. Update the version in `Cargo.toml` (`[workspace.package] version`), `apps/desktop/src-tauri/tauri.conf.json`, `ui/package.json` and `apps/desktop/package.json`.
 2. Add the changes to `CHANGELOG.md`.
 3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-4. The **Release** workflow builds installers for Windows (x64, ARM64), macOS (one universal app) and Linux (x64, ARM64), plus `tablebill-server` binaries, and attaches them to a **draft** release.
-5. Check the draft, install it on at least one machine per OS, then publish it.
+4. The **Release** workflow (about 30–40 minutes) builds everything on GitHub's machines — nobody builds on their own computer:
+   installers for Windows, macOS (one universal app) and Linux; ready-to-run web-app folders; the guide PDFs; and `SHA256SUMS.txt`.
+   Windows ARM64 and Linux ARM64 are extras: if one fails, the release still goes out without it.
+5. The release is **published automatically only when every main download was built**. If something fails, it stays a draft; fix it and run the workflow again from the Actions tab (*Run workflow* → tag).
+6. The download page (`site/`, published by the *Download page* workflow) always offers the latest release.
 
 ## Signing (removes "unknown publisher" warnings)
 
 - **Windows:** SignPath Foundation signs open-source projects for free. Apply at signpath.org. They require automated builds from this public repository (which we have) and MFA for maintainers. Once accepted, add their GitHub Action to `release.yml` and publish a code-signing policy page.
-- **macOS:** needs an Apple Developer account (about US$99/year). Add the `APPLE_*` secrets listed at the top of `release.yml`; tauri-action signs and notarises automatically. Without it, users right-click → Open the first time.
+- **macOS:** needs an Apple Developer account (about US$99/year). Add the `APPLE_*` secrets listed at the top of `release.yml`; tauri-action signs and notarises automatically. Without it, users open it once and then choose **Open Anyway** under System Settings → Privacy & Security. The app is ad-hoc signed (`signingIdentity: "-"`) so Apple Silicon Macs don't call it "damaged".
 - **Linux:** no signing needed.

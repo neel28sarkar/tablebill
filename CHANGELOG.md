@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+- **Encrypted Wi-Fi:** phones and tablets connect over HTTPS (TLS 1.2/1.3) with a certificate TableBill makes for the restaurant. It works offline and is locked to local addresses. A one-minute set-up page covers Android and iPhone/iPad.
+- **Phone approval:** each phone asks once with a 4-digit code, and the owner approves it at the counter. It can be removed at any time and stops working at once.
+- **Kitchen screen:** live KOTs on a kitchen tablet with a chime, a waiting timer, ADD/CANCEL marks and a **Ready** button that tells the waiter. There is a new **Kitchen** role that sees only this screen, and KOT printing can be switched off.
+- **Home-screen app:** "Add to Home Screen" / "Install app" opens TableBill full screen on phones.
+- **Hardening:** internet connections are dropped, other websites' requests are refused, PINs lock per person as well as per device, there are connection and slow-request limits, and a crash in one request can't stop the app. `tools/security-check.sh` runs the attacks.
+- **Takeaway:** orders with no table, with a token number for the day (Takeaway #12) on the bill and kitchen ticket; no service charge by default; counter-only mode (tables switched off); dine-in / takeaway split in reports.
+- **Revise a printed bill:** the printed copy is kept unchanged and marked replaced; the new copy prints as "Rev 1" with the reason. Window: before payment / same day / until sent to Tally. Owner only unless allowed.
+- **Credit notes** (CN/26-27/0001) for money given back after a bill went to accounting.
+- **Tally export:** one Sales voucher per bill or a daily summary; credit notes; send straight to TallyPrime (port 9000) or save an XML file; ledger check; every bill sent only once.
+- **GSTIN is optional:** without it bills print as a plain BILL; charging GST needs a GSTIN and prints a TAX INVOICE.
+- **Help everywhere:** guided tour on first start, a "?" help panel on every screen with "Show me", a Getting-started checklist, a searchable Help centre and tooltips.
+- **Practice mode:** a pretend restaurant for training staff; nothing is real or counted.
+- **User guide (PDF)** with marked screenshots, a counter cheat sheet and a waiter card — in the app, in the installers and on GitHub.
+- **Web-app launchers** (Windows .bat, Mac .command, Linux .sh) and one-click installer build scripts for Windows and Mac.
+
 ## 0.1.0 — first release
 
 - Tables with chairs and areas; live floor view.

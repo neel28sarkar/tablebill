@@ -40,16 +40,21 @@
     if (openId) show({ id: openId });
   });
 
+  let versions = $state<any[]>([]);
   async function show(b: any) {
     try {
       open = await api.get('/bills/' + b.id);
       receipt = await api.get(`/bills/${b.id}/receipt`);
+      versions = (await api.get(`/bills/${b.id}/versions`)).versions;
     } catch (e) {
       fail(e);
     }
   }
   async function refreshOpen() {
-    if (open) receipt = await api.get(`/bills/${open.id}/receipt`);
+    if (open) {
+      receipt = await api.get(`/bills/${open.id}/receipt`);
+      versions = (await api.get(`/bills/${open.id}/versions`)).versions;
+    }
     load();
   }
   function shift(n: number) {
@@ -65,14 +70,14 @@
 <div class="page-pad">
   <header class="top">
     <h1 class="grow">Bills</h1>
-    <div class="search">
+    <div class="search" data-tour="bill-search">
       <Icon name="search" size={16} />
       <input class="field" placeholder="Bill no., mobile or table" bind:value={q} oninput={() => load()} />
     </div>
   </header>
 
   {#if !q}
-    <div class="row wrap filters">
+    <div class="row wrap filters" data-tour="bill-filters">
       <div class="row">
         <button class="btn icon" onclick={() => shift(-1)} aria-label="Previous day"><Icon name="back" /></button>
         <input class="field" type="date" bind:value={day} style="width:auto" />
@@ -95,7 +100,7 @@
         <tbody>
           {#each bills as b (b.id)}
             <tr class="click" onclick={() => show(b)}>
-              <td class="mono">{b.number}</td>
+              <td class="mono">{b.number}{#if b.revision}<span class="badge warn" title="Revised after printing">Rev {b.revision}</span>{/if}</td>
               <td class="muted">{q ? dateTime(b.created_at) : time(b.created_at)}</td>
               <td>{b.table_name}</td>
               <td class="hide-sm muted">{b.customer_name || b.customer_phone || ''}</td>
@@ -117,9 +122,21 @@
 
 {#if open}
   <Dialog title="Bill {open.number}" wide onclose={() => { open = null; if (openId) go('/bills'); }}>
+    {#if versions.length > 1}
+      <div class="row wrap" style="margin-bottom:12px">
+        <span class="muted small">Copies:</span>
+        <div class="seg">
+          {#each versions as v}
+            <button class:on={v.id === open.id} onclick={() => show(v)} title={v.superseded_by ? 'Old copy, kept for records' : 'Current copy'}>
+              {v.revision ? `Rev ${v.revision}` : 'Original'}{v.superseded_by ? '' : ' (current)'}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
     <div class="detail">
       <div class="paper-col">{#if receipt}<Receipt {receipt} width={300} />{/if}</div>
-      <div class="grow"><BillActions bind:bill={open} onchange={refreshOpen} /></div>
+      <div class="grow"><BillActions bind:bill={open} onchange={refreshOpen} onopen={(id) => show({ id })} /></div>
     </div>
     {#snippet footer()}
       <button class="btn" onclick={() => (open = null)}>Close</button>

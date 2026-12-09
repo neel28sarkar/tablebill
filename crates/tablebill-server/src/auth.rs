@@ -18,6 +18,8 @@ use crate::Shared;
 #[derive(Default)]
 pub struct RateLimiter {
     inner: Mutex<HashMap<IpAddr, (u32, Option<Instant>)>>,
+    /// Wrong PINs per person, from any device: 10 in a row locks that person for 15 minutes.
+    users: Mutex<HashMap<i64, (u32, Option<Instant>)>>,
 }
 
 impl RateLimiter {
@@ -42,6 +44,27 @@ impl RateLimiter {
     }
     pub fn success(&self, ip: IpAddr) {
         self.inner.lock().unwrap().remove(&ip);
+    }
+    pub fn check_user(&self, id: i64) -> Result<(), Error> {
+        if let Some((_, Some(until))) = self.users.lock().unwrap().get(&id) {
+            let now = Instant::now();
+            if *until > now {
+                return Err(Error::RateLimited((*until - now).as_secs().max(1)));
+            }
+        }
+        Ok(())
+    }
+    pub fn fail_user(&self, id: i64) {
+        let mut map = self.users.lock().unwrap();
+        let e = map.entry(id).or_insert((0, None));
+        e.0 += 1;
+        if e.0 >= 10 {
+            e.1 = Some(Instant::now() + Duration::from_secs(900));
+            e.0 = 0;
+        }
+    }
+    pub fn success_user(&self, id: i64) {
+        self.users.lock().unwrap().remove(&id);
     }
 }
 
@@ -75,6 +98,11 @@ pub struct User {
     pub store: Arc<Store>,
     pub local: bool,
 }
+impl User {
+    pub fn practice(&self) -> bool {
+        self.store.settings().practice
+    }
+}
 
 impl FromRequestParts<Shared> for User {
     type Rejection = ApiError;
@@ -82,16 +110,44 @@ impl FromRequestParts<Shared> for User {
         parts: &mut Parts,
         state: &Shared,
     ) -> Result<Self, Self::Rejection> {
-        let store = store(state)?;
         let token = bearer(parts).ok_or(ApiError(Error::Unauthorized))?;
         if token.starts_with("tbk_") {
             return Err(ApiError(Error::Forbidden));
         }
+        // Practice-mode sessions use the separate practice data.
+        let (store, token) = match token.strip_prefix("prac_") {
+            Some(t) => (
+                state
+                    .practice
+                    .read()
+                    .unwrap()
+                    .clone()
+                    .ok_or(ApiError(Error::Unauthorized))?,
+                t.to_string(),
+            ),
+            None => (store(state)?, token),
+        };
         let s = store.clone();
         let actor = tokio::task::spawn_blocking(move || s.session(&token))
             .await
             .map_err(|e| ApiError(Error::Other(e.to_string())))??;
         let local = peer(parts).map(|p| p.ip().is_loopback()).unwrap_or(false);
+        // A kitchen sign-in can only use the kitchen screen — never bills,
+        // cash, reports, settings or the menu.
+        if actor.role == tablebill_core::model::Role::Kitchen {
+            // Routes are nested under /api, so read the full original address.
+            let path = parts
+                .extensions
+                .get::<axum::extract::OriginalUri>()
+                .map(|u| u.0.path().to_string())
+                .unwrap_or_else(|| parts.uri.path().to_string());
+            let path = path.as_str();
+            let allowed = path.starts_with("/api/kitchen")
+                || matches!(path, "/api/me" | "/api/logout" | "/api/events");
+            if !allowed {
+                return Err(ApiError(Error::Forbidden));
+            }
+        }
         Ok(User {
             actor,
             store,

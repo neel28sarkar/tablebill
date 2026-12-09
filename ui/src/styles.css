@@ -818,8 +818,15 @@ html[data-os='windows'] .dialog > footer .btn {
   pointer-events: none;
 }
 @media (max-width: 760px) {
+  /* Phones: alerts drop in from the top, clear of the order bar and tab bar. */
   .toasts {
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    bottom: auto;
+    top: calc(10px + env(safe-area-inset-top));
+    width: calc(100% - 24px);
+  }
+  .toasts .toast {
+    width: 100%;
+    justify-content: center;
   }
 }
 .toast {
@@ -920,4 +927,14 @@ html[data-os='mac'] .toast {
 .receipt .qr svg {
   width: 60%;
   height: auto;
+}
+
+/* ---- small additions: phone pairing, kitchen ---- */
+.error-text {
+  color: var(--danger);
+  margin: 0;
+}
+.spinner.small {
+  width: 14px;
+  height: 14px;
 }

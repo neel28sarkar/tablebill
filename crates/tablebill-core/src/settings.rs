@@ -19,6 +19,99 @@ pub struct Settings {
     /// Folder where PDFs, CSVs and backups are saved. Empty = Documents/TableBill.
     pub export_dir: String,
     pub backup: Backup,
+    pub tally: Tally,
+    /// Things done during "Getting started" (shown as a checklist).
+    pub onboarding: Onboarding,
+    /// True only in the practice (training) data. Bills say PRACTICE.
+    pub practice: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Onboarding {
+    pub printer_tested: bool,
+    pub upi_checked: bool,
+    pub checklist_hidden: bool,
+}
+
+/// How bills go into Tally (or any software that imports Tally XML).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tally {
+    /// Tally's address for direct sending. Tally → F1 Help → Settings → Connectivity:
+    /// "TallyPrime acts as Server", port 9000.
+    pub host: String,
+    /// Company name exactly as in Tally (empty = the company open in Tally).
+    pub company: String,
+    /// "per_bill" = one Sales voucher per bill; "daily" = one per day per payment mode.
+    pub voucher_mode: String,
+    pub sales_voucher_type: String,
+    pub credit_note_voucher_type: String,
+    pub ledgers: TallyLedgers,
+    /// Also send bills that are not paid yet (to the "unpaid" ledger).
+    pub include_unpaid: bool,
+    /// Send cancelled bills as cancelled vouchers (keeps the number series complete).
+    pub include_cancelled: bool,
+}
+impl Default for Tally {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1:9000".into(),
+            company: String::new(),
+            voucher_mode: "per_bill".into(),
+            sales_voucher_type: "Sales".into(),
+            credit_note_voucher_type: "Credit Note".into(),
+            ledgers: TallyLedgers::default(),
+            include_unpaid: false,
+            include_cancelled: false,
+        }
+    }
+}
+
+/// Tally ledger names. They must exist in Tally with exactly these names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TallyLedgers {
+    pub sales: String,
+    pub cgst: String,
+    pub sgst: String,
+    pub service_charge: String,
+    /// Empty = discounts are netted off the sales amount.
+    pub discount: String,
+    pub round_off: String,
+    pub cash: String,
+    pub upi: String,
+    pub card: String,
+    pub other: String,
+    /// Party for bills not paid yet.
+    pub unpaid: String,
+}
+impl Default for TallyLedgers {
+    fn default() -> Self {
+        Self {
+            sales: "Restaurant Sales".into(),
+            cgst: "Output CGST".into(),
+            sgst: "Output SGST".into(),
+            service_charge: "Service Charge".into(),
+            discount: "Discount Allowed".into(),
+            round_off: "Round Off".into(),
+            cash: "Cash".into(),
+            upi: "UPI Receipts".into(),
+            card: "Card Receipts".into(),
+            other: "Other Receipts".into(),
+            unpaid: "Restaurant Debtors".into(),
+        }
+    }
+}
+impl TallyLedgers {
+    pub fn for_mode(&self, mode: &str) -> &str {
+        match mode {
+            "cash" => &self.cash,
+            "upi" => &self.upi,
+            "card" => &self.card,
+            _ => &self.other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -194,11 +287,24 @@ pub struct Features {
     /// Add service charge to new bills by default (can be removed per bill).
     pub service_charge_default_on: bool,
     pub kot_enabled: bool,
+    /// Show KOTs on a kitchen screen (tablet / phone signed in as "Kitchen").
+    pub kitchen_screen: bool,
+    /// Also print KOT slips (switch off to use only the kitchen screen).
+    pub kot_print: bool,
+    /// Show the "New takeaway" button.
+    pub takeaway_enabled: bool,
+    /// Show tables (switch off for counter-only cafés).
+    pub dine_in_enabled: bool,
     pub reports_enabled: bool,
     pub round_off: bool,
     pub discounts_enabled: bool,
     /// Let staff (not only the owner) give discounts.
     pub staff_can_discount: bool,
+    /// How long a printed bill can be revised:
+    /// "before_payment" | "same_day" | "until_exported" (until it goes to Tally).
+    pub revise_window: String,
+    /// Let staff (not only the owner) revise bills.
+    pub staff_can_revise: bool,
     /// Ask for the number of guests when a table is opened.
     pub ask_guests: bool,
 }
@@ -212,10 +318,16 @@ impl Default for Features {
             service_charge_bp: 500,
             service_charge_default_on: false,
             kot_enabled: false,
+            kitchen_screen: false,
+            kot_print: true,
+            takeaway_enabled: true,
+            dine_in_enabled: true,
             reports_enabled: true,
             round_off: true,
             discounts_enabled: true,
             staff_can_discount: false,
+            revise_window: "until_exported".into(),
+            staff_can_revise: false,
             ask_guests: false,
         }
     }
@@ -334,6 +446,14 @@ impl Settings {
                 "Paper width must be between 40 mm and 120 mm",
             ));
         }
+        if !["before_payment", "same_day", "until_exported"]
+            .contains(&self.features.revise_window.as_str())
+        {
+            return Err(Error::invalid("Unknown setting for revising bills"));
+        }
+        if !["per_bill", "daily"].contains(&self.tally.voucher_mode.as_str()) {
+            return Err(Error::invalid("Tally vouchers must be per bill or daily"));
+        }
         if self.numbering.prefix.chars().count() > 6 {
             return Err(Error::invalid(
                 "Bill number prefix can be at most 6 characters",
@@ -355,6 +475,13 @@ impl Settings {
             ));
         }
         let gstin = self.business.gstin.trim();
+        // A GSTIN is optional. Only GST-registered businesses may charge GST, so
+        // charging GST needs one; without it TableBill prints a plain "BILL".
+        if self.features.gst_enabled && gstin.is_empty() {
+            return Err(Error::invalid(
+                "GST can only be charged with a GSTIN. Add your GSTIN under Restaurant, or switch GST off",
+            ));
+        }
         if !gstin.is_empty()
             && (gstin.len() != 15 || !gstin.chars().all(|c| c.is_ascii_alphanumeric()))
         {

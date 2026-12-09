@@ -10,6 +10,11 @@ use rust_embed::RustEmbed;
 #[allow_missing = true]
 struct Ui;
 
+/// A file bundled with the screens (e.g. the user guide PDFs in `manual/`).
+pub fn get(path: &str) -> Option<Vec<u8>> {
+    Ui::get(path).map(|f| f.data.into_owned())
+}
+
 pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };

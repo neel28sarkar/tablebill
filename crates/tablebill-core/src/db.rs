@@ -23,7 +23,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE users (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('owner','staff')),
+        role TEXT NOT NULL CHECK (role IN ('owner','staff','kitchen')),
         pin_hash TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
@@ -43,7 +43,9 @@ const MIGRATIONS: &[&str] = &[
         seats INTEGER NOT NULL DEFAULT 4,
         section TEXT NOT NULL DEFAULT '',
         sort INTEGER NOT NULL DEFAULT 0,
-        active INTEGER NOT NULL DEFAULT 1
+        active INTEGER NOT NULL DEFAULT 1,
+        -- 'table' = a real table; 'takeaway' = a hidden slot for a takeaway order.
+        kind TEXT NOT NULL DEFAULT 'table' CHECK (kind IN ('table','takeaway'))
     );
 
     CREATE TABLE categories (
@@ -72,7 +74,10 @@ const MIGRATIONS: &[&str] = &[
         opened_at TEXT NOT NULL,
         opened_by INTEGER REFERENCES users(id),
         closed_at TEXT,
-        kot_count INTEGER NOT NULL DEFAULT 0
+        kot_count INTEGER NOT NULL DEFAULT 0,
+        -- 'dine_in' or 'takeaway'; takeaway orders get a token number for the day.
+        kind TEXT NOT NULL DEFAULT 'dine_in' CHECK (kind IN ('dine_in','takeaway')),
+        token INTEGER
     );
     CREATE UNIQUE INDEX one_open_order_per_table ON orders(table_id) WHERE status = 'open';
 
@@ -93,11 +98,20 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE TABLE bills (
         id INTEGER PRIMARY KEY,
-        number TEXT NOT NULL UNIQUE,
+        number TEXT NOT NULL,
         series TEXT NOT NULL,
         seq INTEGER NOT NULL,
+        -- 0 = first print; 1, 2… = revised copies. Every version is kept.
+        revision INTEGER NOT NULL DEFAULT 0,
+        -- First version of this bill (NULL on the first version itself).
+        root_id INTEGER REFERENCES bills(id),
+        -- Set on an old version when a newer one replaces it.
+        superseded_by INTEGER REFERENCES bills(id),
+        revise_reason TEXT,
+        revised_at TEXT,
         order_id INTEGER NOT NULL REFERENCES orders(id),
         table_name TEXT NOT NULL,
+        order_kind TEXT NOT NULL DEFAULT 'dine_in',
         guests INTEGER,
         created_at TEXT NOT NULL,
         created_by INTEGER REFERENCES users(id),
@@ -126,22 +140,57 @@ const MIGRATIONS: &[&str] = &[
         print_count INTEGER NOT NULL DEFAULT 0,
         customer_name TEXT,
         customer_phone TEXT,
-        UNIQUE (series, seq)
+        -- When this bill was sent to Tally / accounting.
+        exported_at TEXT,
+        UNIQUE (number, revision),
+        UNIQUE (series, seq, revision)
     );
     CREATE INDEX bills_created ON bills(created_at);
+    CREATE INDEX bills_current ON bills(superseded_by);
 
     CREATE TRIGGER bills_no_delete BEFORE DELETE ON bills
     BEGIN SELECT RAISE(ABORT, 'Bills can never be deleted. Cancel the bill instead.'); END;
 
     CREATE TRIGGER bills_amounts_locked BEFORE UPDATE OF
-        number, series, seq, order_id, table_name, created_at, lines, subtotal, item_discount, discount,
-        service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp, round_off, total
+        number, series, seq, revision, root_id, order_id, table_name, created_at, lines, subtotal,
+        item_discount, discount, service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp,
+        round_off, total, revise_reason, revised_at
     ON bills
-    BEGIN SELECT RAISE(ABORT, 'A bill cannot be changed after it is made. Cancel it and make a new one.'); END;
+    BEGIN SELECT RAISE(ABORT, 'A printed bill cannot be changed. Revise it: the old copy is kept and a new copy is made.'); END;
 
     CREATE TRIGGER bills_no_uncancel BEFORE UPDATE OF status ON bills
     WHEN OLD.status = 'cancelled'
     BEGIN SELECT RAISE(ABORT, 'A cancelled bill cannot be reopened.'); END;
+
+    CREATE TRIGGER bills_superseded_final BEFORE UPDATE ON bills
+    WHEN OLD.superseded_by IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'This is an old copy of a revised bill and cannot be changed.'); END;
+
+    CREATE TABLE credit_notes (
+        id INTEGER PRIMARY KEY,
+        number TEXT NOT NULL UNIQUE,
+        series TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        bill_id INTEGER NOT NULL REFERENCES bills(id),
+        bill_number TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        created_by INTEGER REFERENCES users(id),
+        reason TEXT NOT NULL,
+        taxable INTEGER NOT NULL,
+        cgst INTEGER NOT NULL,
+        sgst INTEGER NOT NULL,
+        gst_rate_bp INTEGER NOT NULL,
+        total INTEGER NOT NULL CHECK (total > 0),
+        refund_mode TEXT NOT NULL,
+        exported_at TEXT,
+        UNIQUE (series, seq)
+    );
+    CREATE TRIGGER credit_notes_no_delete BEFORE DELETE ON credit_notes
+    BEGIN SELECT RAISE(ABORT, 'Credit notes can never be deleted.'); END;
+    CREATE TRIGGER credit_notes_locked BEFORE UPDATE OF
+        number, series, seq, bill_id, created_at, reason, taxable, cgst, sgst, total, refund_mode
+    ON credit_notes
+    BEGIN SELECT RAISE(ABORT, 'A credit note cannot be changed.'); END;
 
     CREATE TABLE audit_log (
         id INTEGER PRIMARY KEY,
@@ -165,6 +214,38 @@ const MIGRATIONS: &[&str] = &[
         last_used TEXT,
         active INTEGER NOT NULL DEFAULT 1
     );
+
+    -- Phones / tablets allowed to reach TableBill over Wi-Fi (the main computer
+    -- never needs this). A device asks, the owner approves it at the counter.
+    CREATE TABLE devices (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        code TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','revoked')),
+        user_agent TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        approved_at TEXT,
+        approved_by INTEGER REFERENCES users(id),
+        last_seen TEXT
+    );
+
+    -- Every KOT sent, for the kitchen screen.
+    CREATE TABLE kots (
+        id INTEGER PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES orders(id),
+        kot_no INTEGER NOT NULL,
+        place TEXT NOT NULL,
+        takeaway INTEGER NOT NULL DEFAULT 0,
+        lines TEXT NOT NULL,
+        sent_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','ready','served')),
+        ready_at TEXT,
+        ready_by TEXT
+    );
+    CREATE INDEX kots_status ON kots (status, created_at);
 
     CREATE TABLE webhooks (
         id INTEGER PRIMARY KEY,

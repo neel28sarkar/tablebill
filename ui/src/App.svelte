@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, hasToken, setToken, subscribe, whenSignedOut } from './lib/api';
-  import { app, toasts, go, loadSettings, isOwner, fail } from './lib/app.svelte';
+  import { api, hasToken, setToken, subscribe, whenSignedOut, whenDeviceNotApproved, enterPractice, leavePractice } from './lib/api';
+  import { app, toasts, go, loadSettings, isOwner, fail, toast } from './lib/app.svelte';
   import { applyAppearance } from './lib/theme';
   import Icon from './components/Icon.svelte';
   import Setup from './screens/Setup.svelte';
@@ -13,8 +13,17 @@
   import Reports from './screens/Reports.svelte';
   import MenuAdmin from './screens/MenuAdmin.svelte';
   import Settings from './screens/Settings.svelte';
+  import Help from './screens/Help.svelte';
+  import Pair from './screens/Pair.svelte';
+  import Kitchen from './screens/Kitchen.svelte';
+  import Dialog from './components/Dialog.svelte';
+  import Tour from './components/Tour.svelte';
+  import HelpPanel from './components/HelpPanel.svelte';
+  import Spotlight from './components/Spotlight.svelte';
+  import { OWNER_TOUR, STAFF_TOUR } from './help/content';
 
-  let phase = $state<'loading' | 'locked' | 'setup' | 'login' | 'ready' | 'offline'>('loading');
+  let phase = $state<'loading' | 'locked' | 'setup' | 'login' | 'ready' | 'offline' | 'pair' | 'kitchen'>('loading');
+  let kitchenName = $state('');
   let unsub: (() => void) | null = null;
   // Screens re-fetch when this changes.
   let tick = $state(0);
@@ -27,6 +36,8 @@
       setTimeout(boot, 3000);
       return;
     }
+    // Phones and tablets: the owner must approve this device first.
+    if (!app.status.local && app.status.device !== 'approved') return (phase = 'pair');
     if (app.status.locked) return (phase = 'locked');
     if (!app.status.setup) return (phase = app.status.local ? 'setup' : 'login');
     if (!hasToken()) return (phase = 'login');
@@ -34,9 +45,19 @@
       const me = await api.get('/me');
       app.me = me.user;
       app.local = me.local;
+      if (me.user.role === 'kitchen') {
+        // Kitchen sign-in: only the kitchen screen, nothing else.
+        const k = await api.get('/kitchen/info');
+        kitchenName = k.business_name;
+        applyAppearance(k.appearance);
+        phase = 'kitchen';
+        startLive();
+        return;
+      }
       await loadSettings();
       phase = 'ready';
       startLive();
+      maybeFirstTour();
     } catch {
       phase = 'login';
     }
@@ -47,7 +68,15 @@
     unsub = subscribe((e) => {
       if (e.event === 'connected') app.online = true;
       else if (e.event === 'disconnected') app.online = false;
-      else if (e.event === 'settings.updated') loadSettings().catch(() => {});
+      else if (e.event === 'settings.updated' && phase === 'ready') loadSettings().catch(() => {});
+      else if (e.event === 'device.requested' && app.local && isOwner()) asking = e.data;
+      else if (e.event === 'device.requested' && app.local) toast('A phone is waiting for approval. The owner can approve it in Settings → Waiter phones & kitchen.', 'info', 8000);
+      else if (e.event === 'kot.ready' && app.me?.role !== 'kitchen') {
+        toast(`${e.data?.place ?? 'An order'} is ready${e.data?.kot_no > 1 ? ' (KOT ' + e.data.kot_no + ')' : ''}`, 'ok', 9000);
+        try {
+          navigator.vibrate?.([200, 80, 200]);
+        } catch {}
+      }
       tick++;
       window.dispatchEvent(new CustomEvent('tablebill', { detail: e }));
     });
@@ -68,8 +97,71 @@
     phase = 'login';
   }
 
+  // ---------- help, tours, practice ----------
+  let tour = $state(false);
+  let helpOpen = $state(false);
+  let spot = $state<string | null>(null);
+  const tourKey = () => `tablebill.tour.${app.status?.business_name}.${app.me?.id}`;
+  function maybeFirstTour() {
+    if (app.settings?.practice) return;
+    try {
+      if (!localStorage.getItem(tourKey())) setTimeout(() => (tour = true), 600);
+    } catch {}
+  }
+  function endTour() {
+    tour = false;
+    try {
+      localStorage.setItem(tourKey(), '1');
+    } catch {}
+  }
+  async function startPractice() {
+    try {
+      const r = await api.post('/practice/start');
+      enterPractice(r.token);
+      go('/');
+      await boot();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function exitPractice() {
+    leavePractice();
+    go('/');
+    await boot();
+  }
+  async function resetPractice() {
+    if (!confirm('Start practice again with a fresh sample restaurant?')) return;
+    try {
+      await api.post('/practice/reset');
+      leavePractice();
+      await startPractice();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  const helpScreen = $derived(app.route.name === 'order' ? 'order' : app.route.name);
+
+  // ---------- approving phones at the counter ----------
+  let asking = $state<{ id: number; name: string; code: string } | null>(null);
+  async function decide(approve: boolean) {
+    if (!asking) return;
+    const d = asking;
+    asking = null;
+    try {
+      await api.post(`/devices/${d.id}/${approve ? 'approve' : 'remove'}`);
+      toast(approve ? `${d.name} can now use TableBill` : `${d.name} was refused`, approve ? 'ok' : 'info');
+    } catch (e) {
+      fail(e);
+    }
+  }
+  whenDeviceNotApproved(() => {
+    unsub?.();
+    app.me = null;
+    phase = 'pair';
+  });
+
   whenSignedOut(() => {
-    if (phase === 'ready') {
+    if (phase === 'ready' || phase === 'kitchen') {
       unsub?.();
       app.me = null;
       phase = 'login';
@@ -83,11 +175,13 @@
 
   const nav = $derived(
     [
-      { id: 'floor', label: 'Tables', icon: 'tables', path: '/' },
+      { id: 'floor', label: app.settings?.features?.dine_in_enabled === false ? 'Orders' : 'Tables', icon: 'tables', path: '/' },
+      app.settings?.features?.kot_enabled && app.settings?.features?.kitchen_screen ? { id: 'kitchen', label: 'Kitchen', icon: 'kitchen', path: '/kitchen' } : null,
       { id: 'bills', label: 'Bills', icon: 'bills', path: '/bills' },
       app.settings?.features?.reports_enabled ? { id: 'reports', label: 'Reports', icon: 'reports', path: '/reports' } : null,
       isOwner() ? { id: 'menu', label: 'Menu', icon: 'menu', path: '/menu' } : null,
       { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
+      { id: 'help', label: 'Help', icon: 'info', path: '/help' },
     ].filter(Boolean) as { id: string; label: string; icon: string; path: string }[],
   );
   const active = $derived(app.route.name === 'order' ? 'floor' : app.route.name);
@@ -106,6 +200,10 @@
   <Setup ondone={signedIn} />
 {:else if phase === 'login'}
   <Login onsignedin={signedIn} />
+{:else if phase === 'pair'}
+  <Pair onapproved={boot} />
+{:else if phase === 'kitchen'}
+  <Kitchen business={kitchenName} onsignout={lock} />
 {:else}
   <div class="shell">
     <aside class="sidebar">
@@ -116,7 +214,7 @@
           <div class="faint small">TableBill</div>
         </div>
       </div>
-      <nav>
+      <nav data-tour="nav">
         {#each nav as n (n.id)}
           <button class="nav" class:on={active === n.id} onclick={() => go(n.path)}>
             <Icon name={n.icon} size={19} /><span>{n.label}</span>
@@ -124,6 +222,11 @@
         {/each}
       </nav>
       <div class="spacer"></div>
+      {#if app.settings?.practice}
+        <button class="nav practice-on" onclick={exitPractice} title="Go back to your real restaurant"><Icon name="back" size={19} /><span>Leave practice</span></button>
+      {:else}
+        <button class="nav" data-tour="practice" onclick={startPractice} title="A pretend restaurant for training. Nothing there is real."><Icon name="refresh" size={19} /><span>Practice mode</span></button>
+      {/if}
       {#if !app.online}
         <div class="badge warn" style="margin:0 12px 8px">Reconnecting…</div>
       {/if}
@@ -131,12 +234,19 @@
         <div class="avatar">{app.me?.name?.[0] ?? '?'}</div>
         <div class="grow">
           <div class="small">{app.me?.name}</div>
-          <div class="faint small">{app.me?.role === 'owner' ? 'Owner' : 'Staff'}</div>
+          <div class="faint small">{app.me?.role === 'owner' ? 'Owner' : app.me?.role === 'kitchen' ? 'Kitchen' : 'Staff'}</div>
         </div>
         <button class="btn ghost icon" title="Lock (sign out)" onclick={lock}><Icon name="lock" /></button>
       </div>
     </aside>
     <main class="content">
+      {#if app.settings?.practice}
+        <div class="practice-bar">
+          <b>PRACTICE MODE</b><span class="grow">Nothing here is real — bills print “PRACTICE – NOT A BILL” and aren't counted anywhere.</span>
+          <button class="btn" onclick={resetPractice}>Start again</button>
+          <button class="btn primary" onclick={exitPractice}>Leave practice</button>
+        </div>
+      {/if}
       {#key app.route.name + (app.route.id ?? '')}
         <div class="page">
           {#if app.route.name === 'order' && app.route.id}
@@ -149,6 +259,10 @@
             <MenuAdmin />
           {:else if app.route.name === 'settings'}
             <Settings tab={app.route.tab || 'restaurant'} />
+          {:else if app.route.name === 'kitchen'}
+            <Kitchen business={app.settings?.business?.name} />
+          {:else if app.route.name === 'help'}
+            <Help onTour={() => (tour = true)} onPractice={startPractice} />
           {:else}
             <Floor {tick} />
           {/if}
@@ -163,6 +277,34 @@
       {/each}
       <button onclick={lock}><Icon name="lock" size={22} /><span>Lock</span></button>
     </nav>
+    <button class="help-fab" data-tour="help-button" title="Help for this screen" aria-label="Help" onclick={() => (helpOpen = true)}>?</button>
+  </div>
+  {#if helpOpen}
+    <HelpPanel
+      screen={helpScreen}
+      onclose={() => (helpOpen = false)}
+      onshow={(t) => { helpOpen = false; spot = t; }}
+      ontour={() => { helpOpen = false; tour = true; }}
+    />
+  {/if}
+  {#if spot}<Spotlight target={spot} ondone={() => (spot = null)} />{/if}
+  {#if tour}<Tour steps={isOwner() ? OWNER_TOUR : STAFF_TOUR} onclose={endTour} />{/if}
+{/if}
+
+{#if asking}
+  <div class="on-top">
+  <Dialog title="Approve this phone?" onclose={() => (asking = null)}>
+    <div class="stack">
+      <p><b>{asking.name}</b> wants to use TableBill on this Wi-Fi.</p>
+      <p>Check the phone shows this code:</p>
+      <div class="approve-code">{asking.code}</div>
+      <p class="hint">Only approve phones you recognise. You can remove a phone any time in Settings → Waiter phones &amp; kitchen.</p>
+    </div>
+    {#snippet footer()}
+      <button class="btn" onclick={() => decide(false)}>Refuse</button>
+      <button class="btn primary" onclick={() => decide(true)}>Approve</button>
+    {/snippet}
+  </Dialog>
   </div>
 {/if}
 
@@ -176,6 +318,16 @@
 </div>
 
 <style>
+  /* A phone asking for approval comes before any tour or help panel. */
+  .on-top :global(.overlay) {
+    z-index: 95;
+  }
+  .approve-code {
+    font: 700 40px/1.1 ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: 8px;
+    text-align: center;
+    padding: 12px 0;
+  }
   .center-screen {
     height: 100%;
     display: flex;
@@ -301,6 +453,46 @@
   .tabbar {
     display: none;
   }
+  .help-fab {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 18px;
+    box-shadow: var(--shadow-pop);
+    cursor: pointer;
+    z-index: 20;
+    transition: transform 0.1s;
+  }
+  .help-fab:hover {
+    transform: scale(1.06);
+  }
+  .practice-bar {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    background: repeating-linear-gradient(-45deg, #f59f00, #f59f00 14px, #f08c00 14px, #f08c00 28px);
+    color: #1b1b1b;
+  }
+  .practice-bar .btn:not(.primary) {
+    background: rgba(255, 255, 255, 0.8);
+    color: #1b1b1b;
+  }
+  .practice-on {
+    background: #f59f00 !important;
+    color: #1b1b1b !important;
+  }
   @media (max-width: 760px) {
     .shell {
       flex-direction: column;
@@ -335,6 +527,10 @@
     }
     .tabbar button.on {
       color: var(--accent);
+    }
+    .help-fab {
+      bottom: calc(74px + env(safe-area-inset-bottom));
+      right: 12px;
     }
   }
 </style>

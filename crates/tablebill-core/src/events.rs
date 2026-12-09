@@ -21,9 +21,18 @@ pub const EVENT_NAMES: &[(&str, &str)] = &[
         "Items added, changed or removed on a table",
     ),
     ("kot.sent", "A kitchen ticket was sent"),
+    ("kot.ready", "The kitchen marked a KOT ready"),
     ("bill.created", "A bill was made (Print Bill)"),
     ("bill.paid", "A bill was marked paid"),
     ("bill.cancelled", "A bill was cancelled"),
+    (
+        "bill.revised",
+        "A printed bill was corrected (the old copy is kept)",
+    ),
+    (
+        "credit_note.created",
+        "A credit note (refund) was made against a bill",
+    ),
     (
         "bill.share_requested",
         "Someone pressed Send for a bill (for WhatsApp / SMS extensions)",

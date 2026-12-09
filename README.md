@@ -5,18 +5,25 @@
 Tables · menu · live orders · kitchen tickets · GST bills on thermal printers with UPI QR · PDF, email and WhatsApp.<br>
 Works offline. Your data stays on your computer, encrypted.</p>
 
+<p align="center"><a href="https://neel28sarkar.github.io/tablebill/"><b>⬇ Download for Windows, Mac or Linux</b></a> · <a href="../../releases/latest/download/TableBill-User-Guide.pdf">User Guide</a> · free for everyone</p>
+
 ---
 
 ## What it does
 
 - **Tables and chairs.** Add your tables (and areas like *AC hall* or *Terrace*). The Tables screen shows which are free, which are occupied, how much each one has ordered and for how long.
 - **Your menu, with portions.** Items with one price or several portions (*Half / Full*, *Small / Large*), veg / non-veg marks and short codes for fast search. Import the whole menu from Excel or Google Sheets (CSV).
+- **Takeaway.** Parcel and counter orders with no table, each with a token number for the day. Counter-only cafés can switch tables off.
 - **Live orders.** Pick a table, tap items. Every tap is saved immediately, so a power cut or a crash loses nothing. The order stays on the table until you press **Print Bill**.
-- **Waiter phones (optional).** Switch it on and staff can take orders on their phones over the restaurant's Wi-Fi. Orders appear on the counter at once. No app to install, and every person has their own PIN.
+- **Waiter phones (optional).** Staff take orders on Android phones, iPhones or iPads over the restaurant's Wi-Fi; orders appear on the counter at once. Every connection is **encrypted** (HTTPS with the restaurant's own certificate, no internet needed), every phone is **approved by the owner**, and every person has their own PIN. Add it to the home screen and it opens like an app.
+- **Kitchen screen (optional).** A tablet in the kitchen shows each KOT live with a chime and a waiting timer. The cook taps **Ready** and the waiter is told. The Kitchen sign-in can see nothing else.
 - **Kitchen tickets (KOT, optional).** Sends only *new* items to the kitchen, and prints a *CANCEL* line if an item is reduced after the kitchen has it.
 - **Bills on thermal paper.** 58 mm, 80 mm or any width you set. Every bill gets a **UPI QR with the amount and bill number already filled in**. The customer scans it with any UPI app. It works with **personal** UPI IDs (plain QR, bill number in the payment note) and with **business / merchant** IDs (the bill number is also sent as the payment reference for easy matching).
 - **Discounts.** On single items and on the whole bill, as **% or ₹**. They show in a *Disc* column on the bill, with both the % and the ₹ amount. Owner only, unless you allow staff.
-- **GST and service charge (optional).** CGST + SGST, prices with or without GST, service charge that can be removed on request, and round-off. Bill numbers restart every financial year (*26-27/0001*).
+- **GST and service charge (optional).** No GSTIN needed to use TableBill — unregistered shops get a plain *BILL*; GST-registered ones get a *TAX INVOICE*. CGST + SGST, prices with or without GST, service charge that can be removed on request, and round-off. Bill numbers restart every financial year (*26-27/0001*).
+- **Correct mistakes safely.** *Revise* a printed bill: the printed copy is kept and the new one prints as *Rev 1* with the reason. After a bill reaches accounting, use a **credit note**.
+- **Tally export.** Send bills and credit notes straight into TallyPrime, or as an XML file. Choose one voucher per bill or a daily summary. Each bill is sent only once.
+- **Help built in.** A guided tour, a *?* help panel on every screen, a Getting-started checklist, **Practice mode** for training staff, and a full PDF user guide with marked screenshots.
 - **Share.** Save the bill as PDF, email it from your own email account, or open WhatsApp with the bill ready to send.
 - **Reports.** Day / week / month sales, payment modes, items sold, discounts, GST and cancelled bills. Print them or export to Excel (CSV).
 - **Looks native.** A Windows 11 look on Windows, an Apple look on Mac, and a GNOME look on Linux, in light and dark mode.
@@ -37,21 +44,29 @@ Works offline. Your data stays on your computer, encrypted.</p>
 | **Windows** | Windows 10 and 11 · Intel/AMD (x64) and ARM |
 | **macOS** | macOS 10.15 Catalina or newer · one universal app for Intel and Apple Silicon |
 | **Linux** | Ubuntu 22.04+, Linux Mint 21+, Debian 12+, Fedora · x64 and ARM (Raspberry Pi 4/5) |
-| **Phones / tablets** | Any modern browser (waiter mode) |
+| **Phones / tablets** | Android (Chrome) and iPhone / iPad (Safari), waiter mode and kitchen screen |
 
 The installer is small (around 10–15 MB) and uses the computer's own web engine, so a 10–15-year-old PC with 4 GB RAM runs it comfortably. *The limit is the operating system, not the hardware.* Computers stuck on Windows 7/8 can't run modern apps safely; install Windows 10 or a free Linux such as Linux Mint on them.
 
 ## Download
 
-Get the installer for your computer from the [**Releases**](../../releases) page:
+### 👉 [**neel28sarkar.github.io/tablebill**](https://neel28sarkar.github.io/tablebill/) — picks the right file for your computer
 
-- Windows: `TableBill_x.y.z_x64-setup.exe` (or `arm64`)
-- Mac: `TableBill_x.y.z_universal.dmg`
-- Linux: `.deb` (Ubuntu / Mint / Debian), `.rpm` (Fedora) or `.AppImage` (any)
+Or choose from the [**latest release**](../../releases/latest):
 
-Open it and follow the three setup steps: your restaurant name and PIN, saving your recovery key, then tables, paper size and UPI ID.
+| Your computer | File |
+|---|---|
+| **Windows** | `TableBill_x.y.z_x64-setup.exe` |
+| **Mac** (Intel or Apple chip) | `TableBill_x.y.z_universal.dmg` |
+| **Linux** | `.deb` (Ubuntu / Mint / Debian), `.rpm` (Fedora) or `.AppImage` (any) |
+| **No install** (web app) | `TableBill_x.y.z_web-app_…` for your system — unzip, double-click *Start TableBill (web)* |
+| **Phones and tablets** | Nothing to download — switch on *Waiter phones* on the counter computer |
 
-**Without installing anything:** download `tablebill-server` for your system, run it and open <http://127.0.0.1:8765> in a browser. Use `--lan` to let waiter phones connect.
+**First open:** TableBill isn't code-signed yet, so your computer asks once.
+- **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
+- **Mac:** open it once, click **Done**, then **System Settings → Privacy & Security → Open Anyway**.
+
+Then follow the three setup steps: your restaurant name and PIN, saving your recovery key, then tables, paper size and UPI ID. The [User Guide (PDF)](../../releases/latest/download/TableBill-User-Guide.pdf) shows every step with pictures.
 
 ## Printers
 
@@ -84,7 +99,7 @@ sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 Then:
 
 ```bash
-git clone https://github.com/tablebill/tablebill && cd tablebill
+git clone https://github.com/neel28sarkar/tablebill && cd tablebill
 npm ci --prefix ui && npm run build --prefix ui     # the screens
 cargo run -p tablebill-server -- --open             # web app in your browser
 cargo test -p tablebill-core -p tablebill-server    # tests

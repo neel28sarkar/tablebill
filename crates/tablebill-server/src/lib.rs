@@ -14,7 +14,9 @@ mod assets;
 mod auth;
 mod ext;
 mod net;
+mod practice;
 mod printing;
+mod tls;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -56,6 +58,8 @@ pub(crate) struct AppState {
     pub events: broadcast::Sender<String>,
     pub limiter: auth::RateLimiter,
     pub lan: Mutex<net::LanListeners>,
+    /// Practice (training) data, opened when someone starts practice mode.
+    pub practice: RwLock<Option<Arc<Store>>>,
 }
 
 pub(crate) type Shared = Arc<AppState>;
@@ -67,7 +71,7 @@ impl AppState {
 }
 
 /// Forwards core events to every open screen (live updates).
-struct Broadcaster(broadcast::Sender<String>);
+pub(crate) struct Broadcaster(pub(crate) broadcast::Sender<String>);
 impl EventListener for Broadcaster {
     fn on_event(&self, e: &Event) {
         // Screens only need to know *what* changed; they re-fetch what they show.
@@ -84,6 +88,20 @@ fn slim(event: &str, data: &serde_json::Value) -> serde_json::Value {
             serde_json::json!({
                 "order_id": order.and_then(|o| o.get("id")).or(data.get("order_id")),
                 "table_id": order.and_then(|o| o.get("table_id")).or(data.get("table_id")),
+            })
+        }
+        e if e.starts_with("kot.") => serde_json::json!({
+            "kot_id": data.get("kot_id"),
+            "order_id": data.get("order_id"),
+            "place": data.get("place").or(data.get("table")),
+            "kot_no": data.get("kot_no"),
+        }),
+        "device.requested" => {
+            let d = data.get("device");
+            serde_json::json!({
+                "id": d.and_then(|d| d.get("id")),
+                "name": d.and_then(|d| d.get("name")),
+                "code": d.and_then(|d| d.get("code")),
             })
         }
         e if e.starts_with("bill.") => {
@@ -128,6 +146,7 @@ pub async fn start(config: ServerConfig) -> std::io::Result<Running> {
         events,
         limiter: auth::RateLimiter::default(),
         lan: Mutex::new(net::LanListeners::default()),
+        practice: RwLock::new(None),
     });
     match Store::open(&config.data_dir) {
         Ok(OpenOutcome::Ready(s)) => {

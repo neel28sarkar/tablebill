@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TableBill — free billing for restaurants and cafés</title>
+<meta name="description" content="Free, open-source billing for restaurants and cafés: tables, menu, KOT and kitchen screen, GST bills on thermal printers with UPI QR. Works offline on Windows, Mac and Linux; staff phones over Wi-Fi.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  :root { --o:#e8590c; --od:#c2410c; --bg:#fbfaf8; --card:#fff; --t:#1c1d21; --t2:#5f6470; --b:#e7e4df; --ok:#2f9e44; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141518; --card:#1d1f23; --t:#ecedf0; --t2:#a3a7b1; --b:#2e3036; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif; background:var(--bg); color:var(--t); }
+  a { color: var(--o); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  header { display:flex; align-items:center; gap:10px; padding:18px 0; }
+  header img { width:34px; height:34px; }
+  header b { font-size:20px; } header .sp { flex:1; }
+  header a.gh { color:var(--t2); text-decoration:none; font-size:15px; }
+  .hero { display:grid; grid-template-columns: 1.1fr 1fr; gap:36px; align-items:center; padding:28px 0 20px; }
+  h1 { font-size: clamp(30px, 5vw, 46px); line-height:1.1; margin:0 0 14px; letter-spacing:-.5px; }
+  .lead { font-size:18px; color:var(--t2); margin:0 0 22px; }
+  .dl { display:inline-flex; flex-direction:column; align-items:flex-start; background:var(--o); color:#fff; text-decoration:none;
+        padding:16px 26px; border-radius:14px; font-weight:700; font-size:20px; box-shadow:0 6px 18px rgba(232,89,12,.28); }
+  .dl:hover { background:var(--od); }
+  .dl small { font-weight:500; font-size:13px; opacity:.9; margin-top:2px; }
+  .dl.busy { opacity:.7; pointer-events:none; }
+  .under { margin-top:12px; font-size:14px; color:var(--t2); }
+  .shots { position:relative; min-height:300px; }
+  .shots img { border-radius:12px; border:1px solid var(--b); box-shadow:0 10px 30px rgba(0,0,0,.12); display:block; }
+  .shots .big { width:100%; }
+  .shots .ph { position:absolute; width:26%; right:-8px; bottom:-26px; border-radius:18px; }
+  .feat { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin:56px 0 10px; }
+  .f { background:var(--card); border:1px solid var(--b); border-radius:14px; padding:16px; }
+  .f b { display:block; margin-bottom:4px; }
+  .f span { color:var(--t2); font-size:14.5px; }
+  h2 { font-size:26px; margin:56px 0 8px; }
+  .muted { color:var(--t2); }
+  .steps { background:var(--card); border:1px solid var(--b); border-radius:14px; padding:6px 20px 14px; margin-top:14px; }
+  .steps ol { padding-left:22px; } .steps li { margin:7px 0; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-top:18px; }
+  .tabs button { font:inherit; border:1px solid var(--b); background:var(--card); color:var(--t); padding:8px 14px; border-radius:999px; cursor:pointer; }
+  .tabs button.on { background:var(--t); color:var(--bg); border-color:var(--t); }
+  .panel[hidden] { display:none; }
+  kbd, .k { font:600 13.5px ui-monospace,Menlo,Consolas,monospace; background:rgba(127,127,127,.14); padding:1px 6px; border-radius:6px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--b); border-radius:14px; overflow:hidden; font-size:15px; }
+  td, th { text-align:left; padding:10px 14px; border-top:1px solid var(--b); vertical-align:top; }
+  th { background:rgba(127,127,127,.07); border-top:0; font-size:13px; text-transform:uppercase; letter-spacing:.4px; color:var(--t2); }
+  td .sz { color:var(--t2); font-size:13px; white-space:nowrap; }
+  .note { background:rgba(232,89,12,.08); border-left:4px solid var(--o); padding:12px 16px; border-radius:10px; margin:14px 0; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  footer { margin:70px 0 30px; color:var(--t2); font-size:14px; border-top:1px solid var(--b); padding-top:18px; }
+  @media (max-width: 820px) { .hero, .grid2 { grid-template-columns:1fr; } .shots { margin-top:10px; } .shots .ph { width:30%; right:6px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="icon.svg" alt="">
+    <b>TableBill</b><span class="sp"></span>
+    <a class="gh" href="https://github.com/neel28sarkar/tablebill">Source code on GitHub</a>
+  </header>
+
+  <section class="hero">
+    <div>
+      <h1>Free billing for restaurants and cafés</h1>
+      <p class="lead">Tables, menu, kitchen tickets, GST bills on thermal printers with a UPI QR code. Works without internet, keeps your data encrypted on your own computer, and staff can take orders on their phones.</p>
+      <a id="dl" class="dl busy" href="https://github.com/neel28sarkar/tablebill/releases/latest">
+        <span id="dl-label">Download TableBill</span><small id="dl-sub">Finding the right file for your computer…</small>
+      </a>
+      <div class="under" id="under">Free for everyone · No account · No ads · Open source (Apache 2.0)</div>
+    </div>
+    <div class="shots">
+      <img class="big" src="shot-counter.jpg" alt="TableBill on the counter computer: tables and orders">
+      <img class="ph" src="shot-phone.jpg" alt="TableBill on a waiter's phone">
+    </div>
+  </section>
+
+  <section class="feat">
+    <div class="f"><b>Tables, takeaway &amp; live orders</b><span>Every tap is saved at once. Move tables, split by area, takeaway tokens.</span></div>
+    <div class="f"><b>Bills that look right</b><span>58 mm, 80 mm or any width. GST optional, discounts, service charge, UPI QR with the amount.</span></div>
+    <div class="f"><b>Kitchen screen &amp; KOT</b><span>Print KOTs or show them on a kitchen tablet; the waiter hears when food is ready.</span></div>
+    <div class="f"><b>Staff phones, safely</b><span>Android, iPhone and iPad over your Wi-Fi. Encrypted, approved by you, a PIN each.</span></div>
+    <div class="f"><b>Reports &amp; Tally</b><span>Day-end report, item sales, PDF, CSV, and straight into TallyPrime.</span></div>
+    <div class="f"><b>Your data stays yours</b><span>Encrypted on your computer, daily backups, nothing sent anywhere.</span></div>
+  </section>
+
+  <h2 id="install">Install it — about 2 minutes</h2>
+  <p class="muted">TableBill is free and not yet "signed" by Apple or Microsoft, so your computer asks once whether you trust it. That is normal — do it once and it never asks again.</p>
+  <div class="tabs" role="tablist">
+    <button data-os="windows">Windows</button>
+    <button data-os="mac">Mac</button>
+    <button data-os="linux">Linux</button>
+    <button data-os="phone">Phones &amp; tablets</button>
+  </div>
+
+  <div class="panel steps" data-panel="windows" hidden>
+    <ol>
+      <li>Click <b>Download for Windows</b> above (<span class="k">TableBill_…_x64-setup.exe</span>).</li>
+      <li>Open the downloaded file.</li>
+      <li>If Windows says <b>"Windows protected your PC"</b>: click <b>More info</b>, then <b>Run anyway</b>.</li>
+      <li>Click <b>Install</b>. No administrator password is needed.</li>
+      <li>TableBill opens. Follow the 3 set-up steps and <b>save your recovery key</b>.</li>
+    </ol>
+    <p class="muted">Windows on an ARM laptop (e.g. Surface Pro X, Snapdragon)? The normal Windows download works; a native ARM version is listed below when available.</p>
+  </div>
+
+  <div class="panel steps" data-panel="mac" hidden>
+    <ol>
+      <li>Click <b>Download for Mac</b> above (<span class="k">TableBill_…_universal.dmg</span> — one app for every Mac, Intel or Apple chip).</li>
+      <li>Open the downloaded file and drag <b>TableBill</b> into <b>Applications</b>.</li>
+      <li>Open TableBill from Applications. The Mac says it <b>cannot check it for malicious software</b> — click <b>Done</b> (not "Move to Bin").</li>
+      <li>Open <b>System Settings → Privacy &amp; Security</b>, scroll down, and next to <i>"TableBill was blocked"</i> click <b>Open Anyway</b>. Enter your Mac password, then click <b>Open Anyway</b> again.</li>
+      <li>TableBill opens. Follow the 3 set-up steps and <b>save your recovery key</b>.</li>
+    </ol>
+    <p class="muted">Older Macs (macOS 14 or earlier): instead of step 4, right-click TableBill in Applications → <b>Open</b> → <b>Open</b>.</p>
+  </div>
+
+  <div class="panel steps" data-panel="linux" hidden>
+    <ol>
+      <li>Ubuntu, Mint, Debian, Zorin: download the <span class="k">.deb</span> and double-click it, then click <b>Install</b>.<br>Or in a terminal: <span class="k">sudo apt install ./TableBill_*_amd64.deb</span></li>
+      <li>Fedora: download the <span class="k">.rpm</span> → <span class="k">sudo dnf install ./TableBill-*.rpm</span></li>
+      <li>Any other Linux: download the <span class="k">.AppImage</span>, right-click → Properties → <b>Allow executing as a program</b>, then double-click.</li>
+    </ol>
+  </div>
+
+  <div class="panel steps" data-panel="phone" hidden>
+    <p><b>Phones and tablets need no download.</b> TableBill runs on the counter computer and phones connect to it over the restaurant's Wi-Fi — no internet needed.</p>
+    <ol>
+      <li>On the counter computer: <b>Settings → Waiter phones &amp; kitchen</b> → switch on <b>Allow phones and tablets</b> → <b>Save</b>. A QR code appears.</li>
+      <li>On the phone (same Wi-Fi): scan the QR code with the camera.</li>
+      <li>First time only: install the restaurant's certificate as the page shows (one minute — Android uses Chrome, iPhone/iPad use Safari), then tap <b>Ask for approval</b> and approve it on the counter.</li>
+      <li>Sign in with your PIN. Tip: <b>Add to Home Screen</b> so it opens like an app.</li>
+    </ol>
+    <p class="muted">A tablet in the kitchen can show the <b>Kitchen screen</b> — every KOT as it arrives, with a chime.</p>
+  </div>
+
+  <h2>No install? Use it in your browser</h2>
+  <p class="muted">The <b>web app</b> runs TableBill from a folder, without installing — handy on a shared or office computer. Unzip it and double-click <b>Start TableBill (web)</b>. The first time, Windows and Mac ask once, as in the steps above (Mac: <b>Privacy &amp; Security → Open Anyway</b>).</p>
+
+  <h2 id="all">All downloads</h2>
+  <p class="muted" id="ver">Latest version</p>
+  <table id="files">
+    <thead><tr><th>For</th><th>File</th></tr></thead>
+    <tbody><tr><td colspan="2" class="muted">Loading the list from GitHub… If it doesn't appear, open the <a href="https://github.com/neel28sarkar/tablebill/releases/latest">Releases page</a>.</td></tr></tbody>
+  </table>
+
+  <h2>Guides</h2>
+  <div class="grid2">
+    <div class="f"><b><a href="https://github.com/neel28sarkar/tablebill/releases/latest/download/TableBill-User-Guide.pdf">User Guide (PDF)</a></b><span>Everything, step by step, with marked pictures. Also inside the app under Help.</span></div>
+    <div class="f"><b><a href="https://github.com/neel28sarkar/tablebill/releases/latest/download/TableBill-Counter-Cheat-Sheet.pdf">Counter cheat sheet</a> · <a href="https://github.com/neel28sarkar/tablebill/releases/latest/download/TableBill-Waiter-Card.pdf">Waiter card</a></b><span>Print and keep at the counter; a small card for staff phones.</span></div>
+  </div>
+
+  <footer>
+    TableBill is free and open source (Apache 2.0), made in India. ·
+    <a href="https://github.com/neel28sarkar/tablebill">GitHub</a> ·
+    <a href="https://github.com/neel28sarkar/tablebill/issues">Report a problem</a> ·
+    <a href="https://github.com/neel28sarkar/tablebill/blob/main/SECURITY.md">Security</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var REPO = 'neel28sarkar/tablebill';
+  var RELEASES = 'https://github.com/' + REPO + '/releases/latest';
+
+  // ---- which computer is this? ----
+  var ua = navigator.userAgent;
+  var os = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document) ? 'phone'
+         : /Windows/.test(ua) ? 'windows' : /Mac/.test(ua) ? 'mac' : /Linux|X11|CrOS/.test(ua) ? 'linux' : 'windows';
+  var arm = /aarch64|arm64/i.test(ua);
+
+  function showTab(name) {
+    document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.os === name); });
+    document.querySelectorAll('.panel').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
+  }
+  document.querySelectorAll('.tabs button').forEach(function (b) { b.addEventListener('click', function () { showTab(b.dataset.os); }); });
+  showTab(os);
+
+  function size(n) { return n > 1048576 ? (n / 1048576).toFixed(0) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  function find(assets, re) { for (var i = 0; i < assets.length; i++) if (re.test(assets[i].name)) return assets[i]; return null; }
+
+  // What each file is for, in plain words (order = order in the table).
+  var KINDS = [
+    [/_x64-setup\.exe$/, 'Windows — installer (recommended)'],
+    [/_arm64-setup\.exe$/, 'Windows on ARM laptops — installer'],
+    [/_x64_.*\.msi$/, 'Windows — .msi installer (for IT departments)'],
+    [/_arm64_.*\.msi$/, 'Windows on ARM — .msi installer'],
+    [/_universal\.dmg$/, 'Mac — any Mac, Intel or Apple chip (recommended)'],
+    [/_amd64\.deb$/, 'Linux — Ubuntu, Mint, Debian (recommended)'],
+    [/_arm64\.deb$/, 'Linux ARM — Raspberry Pi 4/5, ARM laptops'],
+    [/x86_64\.rpm$/, 'Linux — Fedora, openSUSE'],
+    [/aarch64\.rpm$/, 'Linux ARM — Fedora'],
+    [/_amd64\.AppImage$/, 'Linux — any distribution (AppImage)'],
+    [/_aarch64\.AppImage$/, 'Linux ARM — any distribution (AppImage)'],
+    [/web-app_windows\.zip$/, 'Web app, no install — Windows'],
+    [/web-app_mac-universal\.zip$/, 'Web app, no install — Mac'],
+    [/web-app_linux-x64\.tar\.gz$/, 'Web app, no install — Linux'],
+    [/web-app_linux-arm64\.tar\.gz$/, 'Web app, no install — Linux ARM / Raspberry Pi'],
+    [/User-Guide\.pdf$/, 'User Guide (PDF)'],
+    [/Cheat-Sheet\.pdf$/, 'Counter cheat sheet (PDF)'],
+    [/Waiter-Card\.pdf$/, 'Waiter card (PDF)'],
+    [/SHA256SUMS\.txt$/, 'Checksums, to verify downloads']
+  ];
+
+  var dl = document.getElementById('dl');
+  function setButton(asset, label, sub) {
+    dl.classList.remove('busy');
+    dl.href = asset ? asset.browser_download_url : RELEASES;
+    document.getElementById('dl-label').textContent = label;
+    document.getElementById('dl-sub').textContent = sub;
+  }
+
+  fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (rel) {
+      var a = rel.assets || [];
+      var v = rel.tag_name;
+      document.getElementById('ver').innerHTML = 'Version <b>' + v.replace(/^v/, '').replace(/[<>&]/g, '') + '</b> · released ' +
+        new Date(rel.published_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) +
+        ' · <a href="' + rel.html_url + '">what’s new</a>';
+
+      var pick;
+      if (os === 'windows') {
+        pick = (arm && find(a, /_arm64-setup\.exe$/)) || find(a, /_x64-setup\.exe$/);
+        setButton(pick, 'Download for Windows', pick ? pick.name + ' · ' + size(pick.size) : 'See all downloads');
+      } else if (os === 'mac') {
+        pick = find(a, /_universal\.dmg$/);
+        setButton(pick, 'Download for Mac', pick ? 'Intel and Apple chips · ' + size(pick.size) : 'See all downloads');
+      } else if (os === 'linux') {
+        pick = arm ? find(a, /_arm64\.deb$/) : find(a, /_amd64\.deb$/);
+        setButton(pick, 'Download for Linux (.deb)', pick ? 'Ubuntu, Mint, Debian · ' + size(pick.size) + ' · other Linux below' : 'See all downloads');
+      } else {
+        setButton(null, 'Using a phone or tablet?', 'No download needed — see "Phones & tablets" below');
+        dl.href = '#install';
+      }
+      document.getElementById('under').innerHTML = 'Free for everyone · No account · No ads · <a href="#all">Other computers &amp; all downloads</a>';
+
+      var rows = [];
+      KINDS.forEach(function (k) {
+        a.forEach(function (x) {
+          if (k[0].test(x.name)) rows.push('<tr><td>' + k[1] + '</td><td><a href="' + x.browser_download_url + '">' +
+            x.name.replace(/[<>&]/g, '') + '</a> <span class="sz">' + size(x.size) + '</span></td></tr>');
+        });
+      });
+      document.querySelector('#files tbody').innerHTML = rows.join('') ||
+        '<tr><td colspan="2">No files yet — see the <a href="' + RELEASES + '">Releases page</a>.</td></tr>';
+    })
+    .catch(function () {
+      setButton(null, 'Download TableBill', 'Opens the downloads page on GitHub');
+      document.querySelector('#files tbody').innerHTML =
+        '<tr><td colspan="2">Couldn’t load the list right now — open the <a href="' + RELEASES + '">Releases page</a>.</td></tr>';
+    });
+})();
+</script>
+</body>
+</html>

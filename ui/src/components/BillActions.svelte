@@ -3,12 +3,25 @@
   // QR on screen), reprint, PDF, email, WhatsApp, cancel.
   import { api } from '../lib/api';
   import { app, toast, fail, isOwner } from '../lib/app.svelte';
-  import { rupees } from '../lib/format';
+  import { rupees, toPaise, dateTime } from '../lib/format';
   import { printReceipt } from '../lib/print';
   import Icon from './Icon.svelte';
   import Dialog from './Dialog.svelte';
+  import ReviseBill from './ReviseBill.svelte';
 
-  let { bill = $bindable(), onchange }: { bill: any; onchange?: () => void } = $props();
+  let { bill = $bindable(), onchange, onopen }: { bill: any; onchange?: () => void; onopen?: (id: number) => void } = $props();
+
+  // Copies, credit notes and whether this bill can be revised now.
+  let info = $state<any>(null);
+  $effect(() => {
+    bill.id;
+    bill.status;
+    api.get(`/bills/${bill.id}/versions`).then((v) => (info = v)).catch(() => {});
+  });
+  const isOld = $derived(!!bill.superseded_by);
+  let revising = $state(false);
+  let cn = $state<{ amount: string; reason: string; mode: string } | null>(null);
+  const credited = $derived((info?.credit_notes || []).reduce((a: number, c: any) => a + c.total, 0));
 
   let upi = $state<any>(null);
   let busy = $state('');
@@ -88,6 +101,24 @@
       else window.open(r.whatsapp_url, '_blank', 'noopener');
     });
 
+  function revised(r: any) {
+    revising = false;
+    bill = r.bill;
+    handlePrint(r.print);
+    onchange?.();
+  }
+  const makeCreditNote = () =>
+    act('cn', async () => {
+      const amount = toPaise(cn!.amount);
+      if (!amount) throw new Error('Enter the amount to give back');
+      const r = await api.post(`/bills/${bill.id}/credit-notes`, { amount, reason: cn!.reason, refund_mode: cn!.mode });
+      toast(`Credit note ${r.credit_note.number} made`, 'ok');
+      handlePrint(r.print);
+      cn = null;
+      info = await api.get(`/bills/${bill.id}/versions`);
+      onchange?.();
+    });
+
   const cancel = () =>
     act('cancel', async () => {
       bill = await api.post(`/bills/${bill.id}/cancel`, { reason });
@@ -99,7 +130,7 @@
 
 <div class="stack">
   <div class="total-card">
-    <div class="small muted">Bill {bill.number} · Table {bill.table_name}</div>
+    <div class="small muted">Bill {bill.number}{bill.revision ? ` (Rev ${bill.revision})` : ''} · Table {bill.table_name}</div>
     <div class="total num">{rupees(bill.total)}</div>
     {#if bill.status === 'paid'}
       <span class="badge ok"><Icon name="check" size={14} />Paid · {bill.payment_mode?.toUpperCase()}{bill.payment_ref ? ' · ' + bill.payment_ref : ''}</span>
@@ -110,7 +141,16 @@
     {/if}
   </div>
 
-  {#if bill.status === 'unpaid'}
+  {#if isOld}
+    <div class="note warnnote">
+      This is an <b>old copy</b>, kept for your records. It was replaced{#if info} by Rev {info.versions[info.versions.length - 1].revision}{/if}.
+      {#if onopen && info}<button class="btn" onclick={() => onopen(info.versions[info.versions.length - 1].id)}>Open the latest copy</button>{/if}
+    </div>
+  {:else if bill.revision > 0}
+    <div class="note small">Revised {dateTime(bill.revised_at)} — {bill.revise_reason}</div>
+  {/if}
+
+  {#if bill.status === 'unpaid' && !isOld}
     {#if upi}
       <div class="upi">
         <div class="qr">{@html upi.svg}</div>
@@ -125,6 +165,26 @@
     </div>
   {/if}
 
+  {#if info?.credit_notes?.length}
+    <div class="section-title" style="margin-top:4px">Credit notes</div>
+    <div class="list small">
+      {#each info.credit_notes as c}
+        <div class="item"><span class="mono">{c.number}</span><span class="grow muted">{c.reason}</span><b class="num">−{rupees(c.total)}</b></div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if !isOld && bill.status !== 'cancelled'}
+    <div class="section-title" style="margin-top:4px">Correct this bill</div>
+    <div class="row wrap">
+      <button class="btn" disabled={!!busy || !!info?.revise_blocker} title={info?.revise_blocker || 'Fix a wrong charge. The printed copy is kept.'} onclick={() => (revising = true)}><Icon name="edit" />Revise bill</button>
+      {#if isOwner() && bill.status === 'paid'}
+        <button class="btn" disabled={!!busy || credited >= bill.total} title="Give money back after the bill went to accounting" onclick={() => (cn = { amount: '', reason: '', mode: bill.payment_mode || 'cash' })}><Icon name="cash" />Credit note</button>
+      {/if}
+    </div>
+    {#if info?.revise_blocker}<p class="hint">{info.revise_blocker}.</p>{/if}
+  {/if}
+
   <div class="section-title" style="margin-top:4px">Share</div>
   <div class="row wrap">
     <button class="btn" disabled={!!busy} onclick={reprint}><Icon name="print" />Print again</button>
@@ -133,11 +193,34 @@
       <button class="btn" disabled={!!busy} onclick={() => ((email = ''), (ask = 'email'))}><Icon name="mail" />Email</button>
     {/if}
     <button class="btn" disabled={!!busy} onclick={() => ((phone = bill.customer_phone || ''), (ask = 'whatsapp'))}><Icon name="whatsapp" />WhatsApp</button>
-    {#if isOwner() && bill.status !== 'cancelled'}
-      <button class="btn danger" disabled={!!busy} onclick={() => ((reason = ''), (ask = 'cancel'))}><Icon name="cancel" />Cancel bill</button>
+    {#if isOwner() && bill.status !== 'cancelled' && !isOld}
+      <button class="btn danger" disabled={!!busy} title="Cancel the bill (kept in records, left out of sales)" onclick={() => ((reason = ''), (ask = 'cancel'))}><Icon name="cancel" />Cancel bill</button>
     {/if}
   </div>
 </div>
+
+{#if revising}
+  <ReviseBill {bill} onclose={() => (revising = false)} ondone={revised} />
+{/if}
+
+{#if cn}
+  <Dialog title="Credit note for bill {bill.number}" onclose={() => (cn = null)}>
+    <div class="stack">
+      <p class="muted small">Gives money back to the customer without changing the bill. It gets its own number (CN/…), prints for signature, and goes to accounting. Up to {rupees(bill.total - credited)} can be given.</p>
+      <div class="grid2">
+        <label class="lbl"><span>Amount to give back (₹)</span><input class="field num" inputmode="decimal" bind:value={cn.amount} /></label>
+        <div class="lbl"><span>Given back by</span>
+          <div class="seg">{#each ['cash', 'upi', 'card'] as m}<button class:on={cn.mode === m} onclick={() => (cn!.mode = m)}>{m.toUpperCase()}</button>{/each}</div>
+        </div>
+      </div>
+      <label class="lbl"><span>Reason</span><input class="field" bind:value={cn.reason} placeholder="e.g. Charged for an item not served" /></label>
+    </div>
+    {#snippet footer()}
+      <button class="btn" onclick={() => (cn = null)}>Cancel</button>
+      <button class="btn primary" disabled={!!busy || !cn || cn.reason.trim().length < 3 || !cn.amount} onclick={makeCreditNote}><Icon name="print" />Make & print credit note</button>
+    {/snippet}
+  </Dialog>
+{/if}
 
 {#if ask === 'upiref'}
   <Dialog title="UPI payment" onclose={() => (ask = '')}>
@@ -207,6 +290,19 @@
     width: 100%;
     height: auto;
     display: block;
+  }
+  .note {
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .warnnote {
+    background: var(--warn-bg);
+    color: var(--warn);
   }
   .paygrid {
     display: grid;

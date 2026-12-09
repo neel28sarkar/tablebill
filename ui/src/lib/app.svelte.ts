@@ -5,7 +5,7 @@ import { applyAppearance } from './theme';
 export interface Me {
   id: number;
   name: string;
-  role: 'owner' | 'staff';
+  role: 'owner' | 'staff' | 'kitchen';
 }
 
 export const app = $state({
@@ -56,6 +56,8 @@ function parse(h: string): Route {
       return { name: 'bills', id: parts[1] ? Number(parts[1]) : undefined };
     case 'reports':
     case 'menu':
+    case 'help':
+    case 'kitchen':
       return { name: parts[0] };
     case 'settings':
       return { name: 'settings', tab: parts[1] || 'restaurant' };

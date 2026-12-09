@@ -207,7 +207,14 @@ fn map_bill(r: &Row) -> rusqlite::Result<Bill> {
     Ok(Bill {
         id: r.get("id")?,
         number: r.get("number")?,
+        revision: r.get("revision")?,
+        root_id: r.get("root_id")?,
+        superseded_by: r.get("superseded_by")?,
+        revise_reason: r.get("revise_reason")?,
+        revised_at: r.get("revised_at")?,
+        exported_at: r.get("exported_at")?,
         order_id: r.get("order_id")?,
+        order_kind: r.get("order_kind")?,
         table_name: r.get("table_name")?,
         created_at: r.get("created_at")?,
         created_by: r.get("created_by_name")?,
@@ -469,8 +476,9 @@ impl Store {
     /// Names shown on the sign-in screen (no PINs, no roles).
     pub fn login_users(&self) -> Result<Vec<User>> {
         let db = self.db();
-        let mut st =
-            db.prepare("SELECT * FROM users WHERE active = 1 ORDER BY role = 'staff', name")?;
+        let mut st = db.prepare(
+            "SELECT * FROM users WHERE active = 1 ORDER BY role = 'kitchen', role = 'staff', name",
+        )?;
         let rows = st.query_map([], map_user)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -671,9 +679,9 @@ impl Store {
     pub fn tables(&self, include_inactive: bool) -> Result<Vec<DiningTable>> {
         let db = self.db();
         let sql = if include_inactive {
-            "SELECT * FROM dining_tables ORDER BY active DESC, section, sort, id"
+            "SELECT * FROM dining_tables WHERE kind = 'table' ORDER BY active DESC, section, sort, id"
         } else {
-            "SELECT * FROM dining_tables WHERE active = 1 ORDER BY section, sort, id"
+            "SELECT * FROM dining_tables WHERE active = 1 AND kind = 'table' ORDER BY section, sort, id"
         };
         let mut st = db.prepare(sql)?;
         let rows = st.query_map([], map_table)?;
@@ -732,9 +740,11 @@ impl Store {
         if !(1..=200).contains(&count) {
             return Err(Error::invalid("Add between 1 and 200 tables at a time"));
         }
-        let start: i64 = self
-            .db()
-            .query_row("SELECT count(*) FROM dining_tables", [], |r| r.get(0))?;
+        let start: i64 = self.db().query_row(
+            "SELECT count(*) FROM dining_tables WHERE kind = 'table'",
+            [],
+            |r| r.get(0),
+        )?;
         let prefix = if prefix.trim().is_empty() {
             "T"
         } else {
@@ -1028,10 +1038,18 @@ impl Store {
                  JOIN dining_tables t ON t.id = o.table_id LEFT JOIN users u ON u.id = o.opened_by WHERE o.id = ?1",
                 [order_id],
                 |r| {
+                    let kind: String = r.get("kind")?;
+                    let token: Option<i64> = r.get("token")?;
                     Ok(Order {
                         id: r.get("id")?,
                         table_id: r.get("table_id")?,
-                        table_name: r.get("table_name")?,
+                        table_name: if kind == "takeaway" {
+                            format!("Takeaway #{}", token.unwrap_or(0))
+                        } else {
+                            r.get("table_name")?
+                        },
+                        kind,
+                        token,
                         status: r.get("status")?,
                         guests: r.get("guests")?,
                         opened_at: r.get("opened_at")?,
@@ -1079,33 +1097,88 @@ impl Store {
             .collect()
     }
 
-    /// Floor plan: every table with its live order total (after item discounts).
+    /// Floor plan: every table with its live order total (after item discounts),
+    /// then every open takeaway order.
     pub fn floor(&self) -> Result<Vec<TableStatus>> {
         let tables = self.tables(false)?;
         let orders = self.open_orders()?;
-        Ok(tables
+        let status = |t: DiningTable, o: Option<&Order>| match o {
+            Some(o) => TableStatus {
+                order_id: Some(o.id),
+                opened_at: Some(o.opened_at.clone()),
+                guests: o.guests,
+                items: o.lines.iter().map(|l| l.qty).sum(),
+                amount: o.subtotal,
+                pending_kot: o.lines.iter().filter(|l| l.qty != l.kot_qty).count() as i64,
+                takeaway: o.kind == "takeaway",
+                table: t,
+            },
+            None => TableStatus {
+                table: t,
+                order_id: None,
+                opened_at: None,
+                guests: None,
+                items: 0,
+                amount: 0,
+                pending_kot: 0,
+                takeaway: false,
+            },
+        };
+        let mut out: Vec<TableStatus> = tables
             .into_iter()
-            .map(|t| match orders.iter().find(|o| o.table_id == t.id) {
-                Some(o) => TableStatus {
-                    order_id: Some(o.id),
-                    opened_at: Some(o.opened_at.clone()),
-                    guests: o.guests,
-                    items: o.lines.iter().map(|l| l.qty).sum(),
-                    amount: o.subtotal,
-                    pending_kot: o.lines.iter().filter(|l| l.qty != l.kot_qty).count() as i64,
-                    table: t,
-                },
-                None => TableStatus {
-                    table: t,
-                    order_id: None,
-                    opened_at: None,
-                    guests: None,
-                    items: 0,
-                    amount: 0,
-                    pending_kot: 0,
-                },
+            .map(|t| {
+                let o = orders.iter().find(|o| o.table_id == t.id);
+                status(t, o)
             })
-            .collect())
+            .collect();
+        for o in orders.iter().filter(|o| o.kind == "takeaway") {
+            let t = DiningTable {
+                id: o.table_id,
+                name: o.table_name.clone(),
+                seats: 0,
+                section: "Takeaway".into(),
+                sort: o.token.unwrap_or(0),
+                active: true,
+            };
+            out.push(status(t, Some(o)));
+        }
+        Ok(out)
+    }
+
+    /// Start a takeaway order (no table). Returns the new order with its token number.
+    pub fn new_takeaway(&self, a: &Actor) -> Result<Order> {
+        let db = self.db();
+        let tx = db.unchecked_transaction()?;
+        let free: Option<i64> = tx
+            .query_row(
+                "SELECT t.id FROM dining_tables t WHERE t.kind = 'takeaway'
+                 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.table_id = t.id AND o.status = 'open')
+                 ORDER BY t.id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let slot = match free {
+            Some(id) => id,
+            None => {
+                let n: i64 = tx.query_row(
+                    "SELECT count(*) FROM dining_tables WHERE kind = 'takeaway'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO dining_tables (name, seats, section, sort, active, kind) VALUES (?1, 0, 'Takeaway', ?2, 1, 'takeaway')",
+                    params![format!("TA{}", n + 1), n + 1],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        let id = Self::ensure_open_order(&tx, a, slot)?;
+        tx.commit()?;
+        let order = Self::load_order(&db, id)?;
+        drop(db);
+        self.order_changed(&order);
+        Ok(order)
     }
 
     fn ensure_open_order(db: &Connection, a: &Actor, table_id: i64) -> Result<i64> {
@@ -1129,10 +1202,29 @@ impl Store {
         {
             return Ok(id);
         }
-        db.execute(
-            "INSERT INTO orders (table_id, status, opened_at, opened_by) VALUES (?1, 'open', ?2, ?3)",
-            params![table_id, now(), a.user_id],
+        let kind: String = db.query_row(
+            "SELECT kind FROM dining_tables WHERE id = ?1",
+            [table_id],
+            |r| r.get(0),
         )?;
+        if kind == "takeaway" {
+            // Token numbers start again at 1 every day.
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let token: i64 = db.query_row(
+                "SELECT COALESCE(MAX(token), 0) + 1 FROM orders WHERE kind = 'takeaway' AND substr(opened_at, 1, 10) = ?1",
+                [today],
+                |r| r.get(0),
+            )?;
+            db.execute(
+                "INSERT INTO orders (table_id, status, opened_at, opened_by, kind, token) VALUES (?1, 'open', ?2, ?3, 'takeaway', ?4)",
+                params![table_id, now(), a.user_id, token],
+            )?;
+        } else {
+            db.execute(
+                "INSERT INTO orders (table_id, status, opened_at, opened_by) VALUES (?1, 'open', ?2, ?3)",
+                params![table_id, now(), a.user_id],
+            )?;
+        }
         Ok(db.last_insert_rowid())
     }
 
@@ -1381,8 +1473,20 @@ impl Store {
         if before.status != "open" {
             return Err(Error::Conflict("This order has already been billed".into()));
         }
+        let target_kind: String = db
+            .query_row(
+                "SELECT kind FROM dining_tables WHERE id = ?1 AND active = 1",
+                [to_table],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::not_found("Table not found"))?;
+        if target_kind != "table" {
+            return Err(Error::invalid("Choose a table"));
+        }
+        // A takeaway order moved to a table becomes a dine-in order (guests decided to sit).
         db.execute(
-            "UPDATE orders SET table_id = ?1 WHERE id = ?2",
+            "UPDATE orders SET table_id = ?1, kind = 'dine_in', token = NULL WHERE id = ?2",
             params![to_table, order_id],
         )?;
         let order = Self::load_order(&db, order_id)?;
@@ -1476,11 +1580,24 @@ impl Store {
             [order_id],
             |r| r.get(0),
         )?;
+        tx.execute(
+            "INSERT INTO kots (order_id, kot_no, place, takeaway, lines, sent_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                order_id,
+                kot_no,
+                order.table_name,
+                order.kind == "takeaway",
+                serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into()),
+                a.name,
+                now()
+            ],
+        )?;
+        let kot_id = tx.last_insert_rowid();
         tx.commit()?;
         let at = now();
         let r = receipt::kot(&s, &order.table_name, kot_no, &at, Some(&a.name), &lines);
         drop(db);
-        self.emit("kot.sent", json!({ "order_id": order_id, "table": order.table_name, "kot_no": kot_no, "lines": lines }));
+        self.emit("kot.sent", json!({ "kot_id": kot_id, "order_id": order_id, "table": order.table_name, "kot_no": kot_no, "lines": lines }));
         Ok(Some(r))
     }
 
@@ -1503,6 +1620,15 @@ impl Store {
         }
     }
 
+    /// Takeaway bills have no service charge unless it is asked for.
+    fn opts_for(order: &Order, opts: &BillOptions) -> BillOptions {
+        let mut o = opts.clone();
+        if order.kind == "takeaway" && o.service_charge.is_none() {
+            o.service_charge = Some(false);
+        }
+        o
+    }
+
     /// What the bill will come to, before it is made.
     pub fn preview_bill(&self, order_id: i64, opts: &BillOptions) -> Result<Totals> {
         let s = self.settings();
@@ -1516,7 +1642,10 @@ impl Store {
                 discount: l.discount_amount(),
             })
             .collect();
-        Ok(billing::compute(&amounts, &Self::charges(&s, opts)))
+        Ok(billing::compute(
+            &amounts,
+            &Self::charges(&s, &Self::opts_for(&order, opts)),
+        ))
     }
 
     /// Make the bill. The table is freed and the bill can no longer change.
@@ -1551,6 +1680,7 @@ impl Store {
         if lines.is_empty() {
             return Err(Error::invalid("There is nothing to bill on this table"));
         }
+        let opts = &Self::opts_for(&order, opts);
         let charges = Self::charges(&s, opts);
         let t = billing::compute(
             &lines
@@ -1598,8 +1728,8 @@ impl Store {
         tx.execute(
             "INSERT INTO bills (number, series, seq, order_id, table_name, guests, created_at, created_by, lines,
                 subtotal, discount, discount_label, service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp,
-                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount, order_kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 number,
                 series,
@@ -1625,6 +1755,7 @@ impl Store {
                 clean(&opts.customer_name, 60),
                 clean(&opts.customer_phone, 20),
                 t.item_discount,
+                order.kind,
             ],
         )?;
         let bill_id = tx.last_insert_rowid();
@@ -1668,7 +1799,7 @@ impl Store {
     pub fn bill_by_number(&self, number: &str) -> Result<Bill> {
         self.db()
             .query_row(
-                &format!("{BILL_SELECT} WHERE b.number = ?1"),
+                &format!("{BILL_SELECT} WHERE b.number = ?1 AND b.superseded_by IS NULL"),
                 [number],
                 map_bill,
             )
@@ -1687,6 +1818,7 @@ impl Store {
         let db = self.db();
         let mut st = db.prepare(&format!(
             "{BILL_SELECT} WHERE b.created_at >= ?1 AND b.created_at < ?2 AND (?3 IS NULL OR b.status = ?3)
+             AND b.superseded_by IS NULL
              ORDER BY b.id DESC LIMIT ?4"
         ))?;
         let rows = st.query_map(params![from, to, status, limit.clamp(1, 10_000)], map_bill)?;
@@ -1698,7 +1830,7 @@ impl Store {
         let like = format!("%{}%", q.trim().replace(['%', '_'], ""));
         let db = self.db();
         let mut st = db.prepare(&format!(
-            "{BILL_SELECT} WHERE b.number LIKE ?1 OR b.customer_phone LIKE ?1 OR b.table_name = ?2 ORDER BY b.id DESC LIMIT ?3"
+            "{BILL_SELECT} WHERE (b.number LIKE ?1 OR b.customer_phone LIKE ?1 OR b.table_name = ?2) AND b.superseded_by IS NULL ORDER BY b.id DESC LIMIT ?3"
         ))?;
         let rows = st.query_map(params![like, q.trim(), limit.clamp(1, 500)], map_bill)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1855,6 +1987,10 @@ impl Store {
                 continue;
             }
             r.bills += 1;
+            if b.order_kind == "takeaway" {
+                r.takeaway_bills += 1;
+                r.takeaway_total += b.total;
+            }
             r.guests += b.guests.unwrap_or(0);
             r.subtotal += b.subtotal;
             r.item_discount += b.item_discount;
@@ -1896,6 +2032,15 @@ impl Store {
             }
         }
         r.by_mode = modes.into_values().collect();
+        r.revised_bills = bills
+            .iter()
+            .filter(|b| b.revision > 0 && b.status != BillStatus::Cancelled)
+            .count() as i64;
+        for cn in self.credit_notes(from, to)? {
+            r.credit_notes += 1;
+            r.credit_note_total += cn.total;
+        }
+        r.net_after_credit_notes = r.total - r.credit_note_total;
         let mut items: Vec<ItemTotal> = items.into_values().collect();
         items.sort_by(|a, b| b.amount.cmp(&a.amount).then(a.name.cmp(&b.name)));
         r.items = items;
@@ -2282,6 +2427,9 @@ fn split_csv_line(line: &str) -> Vec<String> {
     out.push(cur.trim().to_string());
     out
 }
+
+mod revise;
+pub use revise::{ReviseInput, ReviseLine};
 
 #[cfg(test)]
 mod tests;

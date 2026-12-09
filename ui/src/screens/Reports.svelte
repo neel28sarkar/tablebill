@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { api } from '../lib/api';
-  import { app, fail, toast } from '../lib/app.svelte';
+  import { api, currentToken } from '../lib/api';
+  import { app, fail, toast, isOwner, go } from '../lib/app.svelte';
   import { rupees, dayRange, ymd } from '../lib/format';
   import { printReceipt } from '../lib/print';
   import Icon from '../components/Icon.svelte';
@@ -56,15 +56,80 @@
     }
   }
   const maxItem = $derived(rep?.items?.[0]?.amount || 1);
+
+  // ---------- accounting (Tally) ----------
+  let acc = $state<any>(null);
+  let accBusy = $state('');
+  let tallyResult = $state<any>(null);
+  const canExport = $derived(isOwner() && !app.settings?.practice);
+  async function loadAcc() {
+    if (!canExport) return;
+    try {
+      acc = await api.get('/accounting/preview?' + qs);
+    } catch (e) {
+      acc = { error: (e as any).message };
+    }
+  }
+  $effect(() => {
+    tick;
+    qs;
+    loadAcc();
+  });
+  async function accAct(name: string, fn: () => Promise<void>) {
+    accBusy = name;
+    try {
+      await fn();
+    } catch (e) {
+      fail(e);
+    } finally {
+      accBusy = '';
+      loadAcc();
+    }
+  }
+  const checkTally = () =>
+    accAct('check', async () => {
+      const r = await api.post('/accounting/tally/check');
+      if (r.missing.length) toast(`Connected. Create these ledgers in Tally first: ${r.missing.join(', ')}`, 'error', 9000);
+      else toast(`Connected to Tally (${r.ledgers_in_tally} ledgers). All ledgers found.`, 'ok', 5000);
+    });
+  const sendTally = () =>
+    accAct('send', async () => {
+      const r = await api.post('/accounting/tally/send', { from: range.from, to: range.to });
+      tallyResult = r;
+      if (!r.sent) toast('Nothing new to send', 'info');
+      else if (r.result?.errors) toast(`Tally reported ${r.result.errors} error(s). Nothing was marked as sent.`, 'error', 8000);
+      else toast(`Sent ${r.sent} vouchers to Tally`, 'ok');
+    });
+  const saveXml = () =>
+    accAct('file', async () => {
+      if (app.local) {
+        const r = await api.post('/accounting/tally/save', { from: range.from, to: range.to });
+        toast(`Saved ${r.vouchers} vouchers in Documents › TableBill › Accounting`, 'ok', 6000);
+      } else {
+        const res = await fetch('/api/accounting/tally/xml?' + qs, { headers: { Authorization: 'Bearer ' + currentToken() } });
+        if (!res.ok) throw new Error('Could not make the file');
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${ymd(new Date())}_Tally-Vouchers_${from}_to_${to}.xml`;
+        a.click();
+        if (confirm('Mark these bills as sent to accounting, so they are not sent twice?')) {
+          const ids = (h: string | null) => (h ? h.split(',').filter(Boolean).map(Number) : []);
+          await api.post('/accounting/mark', { bill_ids: ids(res.headers.get('x-bill-ids')), credit_note_ids: ids(res.headers.get('x-credit-note-ids')), target: 'Tally XML file' });
+        }
+      }
+    });
 </script>
 
 <div class="page-pad">
   <header class="top">
     <h1 class="grow">Reports</h1>
-    <button class="btn" onclick={print}><Icon name="print" />Print</button>
+    <span class="row" data-tour="report-actions">
+    <button class="btn" onclick={print} title="Print the report on the receipt printer"><Icon name="print" />Print</button>
     <button class="btn" onclick={csv}><Icon name="download" />{app.local ? 'Save Excel (CSV)' : 'Download CSV'}</button>
+    </span>
   </header>
-  <div class="row wrap" style="gap:12px;margin-bottom:16px">
+  <div class="row wrap" style="gap:12px;margin-bottom:16px" data-tour="report-range">
     <div class="seg">
       {#each [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month']] as [v, l]}
         <button class:on={preset === v} onclick={() => applyPreset(v)}>{l}</button>
@@ -85,6 +150,32 @@
       <div class="card kpi"><span class="muted small">Not paid yet</span><b class="num" class:warn={rep.unpaid_bills}>{rupees(rep.unpaid_amount)}</b></div>
     </div>
 
+    {#if canExport}
+      <div class="card tally" data-tour="tally-card">
+        <div class="row wrap">
+          <div class="grow">
+            <h3>Send to accounting (Tally)</h3>
+            {#if acc?.error}
+              <p class="small" style="color:var(--danger)">{acc.error}</p>
+            {:else if acc}
+              <p class="muted small">
+                {#if acc.vouchers}{acc.bills} bills and {acc.credit_notes} credit notes in this period are not sent yet → {acc.vouchers} {app.settings?.tally?.voucher_mode === 'daily' ? 'daily summary' : ''} vouchers.
+                {:else}Everything in this period has been sent.{/if}
+                {#if acc.skipped?.length} {acc.skipped.length} unpaid bill(s) wait until paid.{/if}
+              </p>
+            {/if}
+          </div>
+          <button class="btn ghost" onclick={() => go('/settings/accounting')} title="Tally address and ledger names"><Icon name="settings" />Ledgers</button>
+          <button class="btn" disabled={!!accBusy} onclick={checkTally} title="Check TableBill can reach Tally and the ledgers exist">Check Tally</button>
+          <button class="btn" disabled={!!accBusy || !acc?.vouchers} onclick={saveXml} title="Make an XML file to import in Tally (Import → Transactions)"><Icon name="download" />{app.local ? 'Save XML file' : 'Download XML'}</button>
+          <button class="btn primary" disabled={!!accBusy || !acc?.vouchers} onclick={sendTally} title="Send straight into Tally (Tally must be open)">{accBusy === 'send' ? 'Sending…' : 'Send to Tally'}</button>
+        </div>
+        {#if tallyResult?.result?.messages?.length}
+          <div class="small errs">{#each tallyResult.result.messages as m}<div>• {m}</div>{/each}</div>
+        {/if}
+      </div>
+    {/if}
+
     <div class="cols">
       <div class="card">
         <h3 class="pad">Summary</h3>
@@ -100,6 +191,17 @@
           {/if}
           {#if rep.round_off}<div class="item"><span class="grow">Round off</span><span class="num">{rupees(rep.round_off)}</span></div>{/if}
           <div class="item"><b class="grow">Net sales</b><b class="num">{rupees(rep.total)}</b></div>
+          {#if rep.takeaway_bills}
+            <div class="item"><span class="grow">of which takeaway <span class="faint">({rep.takeaway_bills})</span></span><span class="num">{rupees(rep.takeaway_total)}</span></div>
+            <div class="item"><span class="grow">of which dine-in <span class="faint">({rep.bills - rep.takeaway_bills})</span></span><span class="num">{rupees(rep.total - rep.takeaway_total)}</span></div>
+          {/if}
+          {#if rep.credit_notes}
+            <div class="item"><span class="grow">Credit notes <span class="faint">({rep.credit_notes})</span></span><span class="num">−{rupees(rep.credit_note_total)}</span></div>
+            <div class="item"><b class="grow">Net after credit notes</b><b class="num">{rupees(rep.net_after_credit_notes)}</b></div>
+          {/if}
+          {#if rep.revised_bills}
+            <div class="item"><span class="grow">Bills revised after printing</span><span class="badge warn">{rep.revised_bills}</span></div>
+          {/if}
         </div>
         <h3 class="pad">By payment</h3>
         <div class="list">
@@ -186,6 +288,17 @@
     .cols {
       grid-template-columns: 1fr;
     }
+  }
+  .tally {
+    padding: 14px 16px;
+    margin-bottom: 16px;
+  }
+  .tally p {
+    margin: 4px 0 0;
+  }
+  .errs {
+    margin-top: 8px;
+    color: var(--danger);
   }
   h3.pad {
     padding: 14px 14px 4px;

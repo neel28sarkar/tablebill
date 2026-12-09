@@ -29,7 +29,9 @@
   let moving = $state(false);
   let voiding = $state<string | null>(null);
 
-  const table = $derived(tables.find((t) => t.id === tableId));
+  const found = $derived(tables.find((t) => t.id === tableId));
+  const takeaway = $derived(order?.kind === 'takeaway' || (!found && tables.length > 0));
+  const table = $derived(found || { id: tableId, name: order?.table_name || 'Takeaway', seats: 0 });
   const f = $derived(app.settings?.features || {});
   const pendingKot = $derived(order ? order.lines.filter((l: any) => l.qty !== l.kot_qty).length : 0);
   const lines = $derived(order ? order.lines.filter((l: any) => l.qty > 0) : []);
@@ -133,7 +135,8 @@
     const r = await call(() => api.post(`/orders/${order.id}/kot`));
     if (!r) return;
     if (r.nothing_new) return toast('Nothing new for the kitchen');
-    if (r.printed) toast('Sent to kitchen', 'ok');
+    if (r.kitchen_screen) toast('Sent to the kitchen screen', 'ok');
+    if (r.printed) toast(f.kitchen_screen ? 'Sent to the kitchen screen and printed' : 'Sent to kitchen', 'ok');
     if (r.error) toast(r.error, 'error', 7000);
     if (r.dialog) printReceipt(r.dialog);
     loadOrder();
@@ -174,7 +177,7 @@
   let bd = $state({ type: 'none', val: '', sc: false, name: '', phone: '' });
   let preview = $state<any>(null);
   function openBill() {
-    bd = { type: 'none', val: '', sc: !!f.service_charge_default_on, name: '', phone: '' };
+    bd = { type: 'none', val: '', sc: !!f.service_charge_default_on && !takeaway, name: '', phone: '' };
     showBill = true;
   }
   const billOpts = $derived.by(() => {
@@ -215,19 +218,19 @@
     <header class="bar">
       <button class="btn ghost icon" title="Back to tables" onclick={() => go('/')}><Icon name="back" /></button>
       <h2 class="grow">{table?.name ?? 'Table'}</h2>
-      <div class="search">
+      <div class="search" data-tour="menu-search">
         <Icon name="search" size={16} />
-        <input class="field" placeholder="Search menu or code" bind:value={q} />
+        <input class="field" placeholder="Search menu or code" bind:value={q} title="Type part of a name or a short code" />
       </div>
     </header>
-    <div class="chips">
+    <div class="chips" data-tour="menu-cats">
       <button class="chip" class:on={cat === 'all'} onclick={() => (cat = 'all')}>All</button>
       {#each categories as c (c.id)}
         <button class="chip" class:on={cat === c.id} onclick={() => (cat = c.id)}>{c.name}</button>
       {/each}
       <button class="chip add" onclick={() => (custom = { name: '', price: '', qty: 1 })}><Icon name="plus" size={14} />Other item</button>
     </div>
-    <div class="items">
+    <div class="items" data-tour="menu-items">
       {#each shown as m (m.id)}
         <button class="item-tile" class:flash={flash === m.id} disabled={busy} onclick={() => pick(m)}>
           <div class="row" style="align-items:flex-start">
@@ -261,23 +264,29 @@
       <button class="btn ghost icon only-phone" onclick={() => (pane = 'menu')}><Icon name="back" /></button>
       <div class="grow">
         <h2>{table?.name ?? ''}</h2>
-        <button class="linkish small muted" onclick={guests} disabled={!order}>
+        {#if takeaway}
+          <span class="badge busy">Takeaway · no table</span>
+        {:else}
+        <button class="linkish small muted" onclick={guests} disabled={!order} title="Set the number of guests">
           <Icon name="user" size={13} />{order?.guests ? `${order.guests} guests` : `${table?.seats ?? ''} chairs`}
         </button>
+        {/if}
       </div>
       {#if order}
-        <button class="btn ghost icon" title="Move to another table" onclick={() => (moving = true)}><Icon name="move" /></button>
+        <span class="row" style="gap:2px" data-tour="order-tools">
+        <button class="btn ghost icon" title={takeaway ? 'Guests decided to sit: move to a table' : 'Move to another table'} onclick={() => (moving = true)}><Icon name="move" /></button>
         <button class="btn ghost icon" title="Clear table without a bill" onclick={() => (voiding = '')}><Icon name="trash" /></button>
+        </span>
       {/if}
     </header>
 
-    <div class="lines">
+    <div class="lines" data-tour="order-lines">
       {#if !lines.length}
         <div class="empty"><div class="big">🧾</div><p>Tap items on the menu to add them.</p></div>
       {/if}
       {#each lines as l (l.id)}
         <div class="line" class:new={f.kot_enabled && l.qty !== l.kot_qty}>
-          <button class="lmain" onclick={() => openLine(l)}>
+          <button class="lmain" title="Change quantity, add a kitchen note or a discount" onclick={() => openLine(l)}>
             <span class="lname">{l.item_name}{#if l.portion}<span class="muted">{' · ' + l.portion}</span>{/if}</span>
             {#if l.note}<span class="small muted"><Icon name="note" size={12} /> {l.note}</span>{/if}
             {#if l.discount?.type && l.discount.type !== 'none'}<span class="small disc">{discountText(l.discount)}</span>{/if}
@@ -286,9 +295,9 @@
             {/if}
           </button>
           <div class="qty">
-            <button class="step" disabled={busy} onclick={() => setQty(l, l.qty - 1)} aria-label="Less"><Icon name="minus" size={15} /></button>
+            <button class="step" disabled={busy} onclick={() => setQty(l, l.qty - 1)} aria-label="Less" title="One less"><Icon name="minus" size={15} /></button>
             <span class="num">{l.qty}</span>
-            <button class="step" disabled={busy} onclick={() => setQty(l, l.qty + 1)} aria-label="More"><Icon name="plus" size={15} /></button>
+            <button class="step" disabled={busy} onclick={() => setQty(l, l.qty + 1)} aria-label="More" title="One more"><Icon name="plus" size={15} /></button>
           </div>
           <div class="lamt num">
             {#if l.discount?.type && l.discount.type !== 'none'}<s class="faint small">{rupees(l.unit_price * l.qty)}</s>{/if}
@@ -303,9 +312,9 @@
       {#if f.gst_enabled || f.service_charge_enabled}<div class="hint right">{f.service_charge_enabled ? 'Service charge' : ''}{f.service_charge_enabled && f.gst_enabled ? ' and ' : ''}{f.gst_enabled ? 'GST' : ''} added on the bill</div>{/if}
       <div class="actions">
         {#if f.kot_enabled}
-          <button class="btn big" disabled={busy || !pendingKot} onclick={sendKot}><Icon name="kitchen" />Kitchen{pendingKot ? ` (${pendingKot})` : ''}</button>
+          <button class="btn big" data-tour="btn-kitchen" title="Send new items to the kitchen printer" disabled={busy || !pendingKot} onclick={sendKot}><Icon name="kitchen" />Kitchen{pendingKot ? ` (${pendingKot})` : ''}</button>
         {/if}
-        <button class="btn primary big grow" disabled={busy || !lines.length} onclick={openBill}><Icon name="print" />Print Bill</button>
+        <button class="btn primary big grow" data-tour="btn-bill" title="Make the bill and free the table" disabled={busy || !lines.length} onclick={openBill}><Icon name="print" />Print Bill</button>
       </div>
     </footer>
   </section>
@@ -373,7 +382,7 @@
         </div>
       {/if}
       {#if lineEdit.line.kot_qty > 0 && lineEdit.qty < lineEdit.line.kot_qty}
-        <p class="small" style="color:var(--warn)">The kitchen already has {lineEdit.line.kot_qty}. Reducing will print a cancellation on the next kitchen ticket.</p>
+        <p class="small" style="color:var(--warn)">The kitchen already has {lineEdit.line.kot_qty}. Reducing will show a cancellation on the next kitchen ticket.</p>
       {/if}
     </div>
     {#snippet footer()}

@@ -106,6 +106,15 @@ pub fn router(state: Shared) -> Router {
         .route("/me", get(me))
         .route("/me/pin", post(change_pin))
         .route("/events", get(events_stream))
+        .route("/kitchen", get(kitchen_board))
+        .route("/kitchen/info", get(kitchen_info))
+        .route("/kitchen/{id}/status", post(kitchen_status))
+        .route("/devices/request", post(device_request))
+        .route("/devices/check", get(device_check))
+        .route("/devices", get(list_devices))
+        .route("/devices/{id}/approve", post(approve_device))
+        .route("/devices/{id}/remove", post(remove_device))
+        .route("/devices/certificate/replace", post(replace_certificate))
         // settings & people
         .route("/settings", get(get_settings).put(put_settings))
         .route("/users", get(list_users).post(save_user))
@@ -125,6 +134,7 @@ pub fn router(state: Shared) -> Router {
         .route("/menu/import", post(import_menu))
         // service
         .route("/floor", get(floor))
+        .route("/takeaway", post(new_takeaway))
         .route("/tables/{id}/order", get(table_order))
         .route("/tables/{id}/items", post(add_item))
         .route("/tables/{id}/custom", post(add_custom))
@@ -147,6 +157,26 @@ pub fn router(state: Shared) -> Router {
         .route("/bills/{id}/email", post(email_bill))
         .route("/bills/{id}/share", post(share_bill))
         .route("/bills/{id}/upi", get(bill_upi))
+        .route("/bills/{id}/versions", get(bill_versions))
+        .route("/bills/{id}/revise", post(revise_bill))
+        .route("/bills/{id}/revise-preview", post(revise_preview))
+        .route("/bills/{id}/credit-notes", post(create_credit_note))
+        .route("/credit-notes", get(list_credit_notes))
+        .route("/credit-notes/{id}/receipt", get(credit_note_receipt))
+        .route("/credit-notes/{id}/print", post(print_credit_note))
+        .route("/credit-notes/{id}/pdf", get(credit_note_pdf))
+        // accounting export
+        .route("/accounting/preview", get(accounting_preview))
+        .route("/accounting/tally/check", post(tally_check))
+        .route("/accounting/tally/send", post(tally_send))
+        .route("/accounting/tally/save", post(tally_save))
+        .route("/accounting/tally/xml", get(tally_xml))
+        .route("/accounting/mark", post(accounting_mark))
+        // help, onboarding, practice
+        .route("/onboarding/{key}", post(onboarding))
+        .route("/help/open-guide", post(open_guide))
+        .route("/practice/start", post(practice_start))
+        .route("/practice/reset", post(practice_reset))
         // reports
         .route("/reports/sales", get(sales_report))
         .route("/reports/sales/print", post(print_report))
@@ -179,14 +209,57 @@ pub fn router(state: Shared) -> Router {
         .with_state(state)
 }
 
-/// Every request: only answer to this computer's own names (blocks "DNS
-/// rebinding" tricks by websites), and add strict security headers.
+/// Paths a phone may use before the owner approves it.
+fn open_to_unapproved(path: &str) -> bool {
+    !path.starts_with("/api/")
+        || path == "/api/status"
+        || path == "/api/devices/request"
+        || path == "/api/devices/check"
+        // Extensions authenticate with their own long secret keys.
+        || path.starts_with("/api/v1/")
+}
+
+pub(crate) fn private_or_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+fn deny(status: StatusCode, kind: &str, message: &str) -> Response {
+    (status, Json(json!({ "error": kind, "message": message }))).into_response()
+}
+
+/// Every request passes through here first:
+/// 1. only this computer and devices on the local network — never the internet;
+/// 2. only this computer's own names (stops websites using "DNS rebinding");
+/// 3. no form posts from other websites;
+/// 4. phones must be approved by the owner before they can use anything;
+/// 5. strict security headers on every answer.
 async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    let Some(peer) = peer else {
+        return deny(StatusCode::FORBIDDEN, "forbidden", "Unknown connection");
+    };
+    if !private_or_local(peer.ip()) {
+        tracing::warn!("refused a connection from the internet: {}", peer.ip());
+        return deny(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "TableBill can only be used on the local network",
+        );
+    }
+    // HTTP/1 sends the address in "Host"; HTTP/2 sends it as ":authority".
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .unwrap_or("")
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.as_str().to_string()))
+        .unwrap_or_default()
         .to_ascii_lowercase();
     let host_only = if host.starts_with('[') {
         host.split(']')
@@ -197,18 +270,81 @@ async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Respons
         host.split(':').next().unwrap_or("").to_string()
     };
     let mut allowed = matches!(host_only.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    let local = peer.ip().is_loopback();
     if !allowed && net::lan_wanted(&state) {
         allowed = net::lan_ips().iter().any(|ip| ip.to_string() == host_only);
     }
-    if !allowed {
+    if !allowed || (!local && !net::lan_wanted(&state)) {
         return (StatusCode::MISDIRECTED_REQUEST, "Unknown host").into_response();
+    }
+    // Cross-site requests: a browser always sends Origin on POST/PUT/DELETE.
+    if !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) {
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok())
+        {
+            let o = origin
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .to_ascii_lowercase();
+            if o != host {
+                return deny(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "Request from another website refused",
+                );
+            }
+        }
+    }
+    let path = req.uri().path().to_string();
+    // The phone set-up page (plain address) asks "does this phone trust the
+    // certificate yet?" by loading this. It answers with nothing at all.
+    if path == "/tls-check" {
+        let mut r = StatusCode::NO_CONTENT.into_response();
+        r.headers_mut().insert(
+            "cross-origin-resource-policy",
+            HeaderValue::from_static("cross-origin"),
+        );
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    }
+    // Phones and tablets: owner approval first.
+    if !local && !open_to_unapproved(&path) {
+        let key = req
+            .headers()
+            .get("x-tablebill-device")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let ok = match state.store() {
+            Some(store) => tokio::task::spawn_blocking(move || store.device_by_key(&key))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten()
+                .map(|d| d.status == "approved")
+                .unwrap_or(false),
+            None => false,
+        };
+        if !ok {
+            return deny(
+                StatusCode::UNAUTHORIZED,
+                "device_not_approved",
+                "This device must be approved by the owner first",
+            );
+        }
     }
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         ),
     );
     h.insert(
@@ -221,9 +357,20 @@ async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Respons
     );
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
         "permissions-policy",
         HeaderValue::from_static("camera=(self), microphone=(), geolocation=()"),
     );
+    if path.starts_with("/api/") {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     res
 }
 
@@ -246,14 +393,42 @@ struct Status {
     lan_urls: Vec<String>,
     key_location: Option<tablebill_core::keystore::KeyLocation>,
     data_dir: Option<String>,
+    /// For phones: "approved" | "pending" | "none". The main computer: "not_needed".
+    device: &'static str,
+    /// Encrypted addresses (https) for phones; `lan_urls` are the set-up addresses.
+    secure_urls: Vec<String>,
+    /// This computer only: the Wi-Fi certificate phones must show.
+    certificate: Option<crate::tls::CaInfo>,
 }
 
 async fn status(
     State(state): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
 ) -> R<Status> {
     let store = state.store();
     let local = is_local(&peer);
+    let device = if local {
+        "not_needed"
+    } else {
+        let key = headers
+            .get("x-tablebill-device")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        match &store {
+            Some(s) => {
+                let s = s.clone();
+                match run(move || s.device_by_key(&key)).await?.map(|d| d.status) {
+                    Some(st) if st == "approved" => "approved",
+                    Some(st) if st == "pending" => "pending",
+                    _ => "none",
+                }
+            }
+            None => "none",
+        }
+    };
+    let approved = local || device == "approved";
     let (setup, name, key_location) = match &store {
         Some(s) => {
             let s2 = s.clone();
@@ -263,13 +438,23 @@ async fn status(
         None => (false, String::new(), None),
     };
     let lan = net::lan_wanted(&state);
+    let certificate = match (&store, local && lan) {
+        (Some(s), true) => {
+            let s = s.clone();
+            tokio::task::spawn_blocking(move || crate::tls::existing(&s).map(|a| a.info))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
     Ok(Json(Status {
         app: "TableBill",
         version: tablebill_core::VERSION,
         api_version: tablebill_core::EXTENSION_API_VERSION,
         setup,
         locked: store.is_none(),
-        business_name: name,
+        business_name: if approved { name } else { String::new() },
         local,
         lan_enabled: lan,
         lan_urls: if lan {
@@ -283,6 +468,13 @@ async fn status(
         } else {
             None
         },
+        device,
+        secure_urls: if lan {
+            net::secure_urls(state.port)
+        } else {
+            Vec::new()
+        },
+        certificate,
     }))
 }
 
@@ -370,18 +562,22 @@ async fn login(
     Json(b): Json<LoginReq>,
 ) -> R<Value> {
     state.limiter.check(peer.ip())?;
+    state.limiter.check_user(b.user_id)?;
     let device = if b.device.is_empty() {
         peer.ip().to_string()
     } else {
         format!("{} ({})", b.device, peer.ip())
     };
+    let uid = b.user_id;
     match run(move || store.login(b.user_id, &b.pin, &device)).await {
         Ok((token, user)) => {
             state.limiter.success(peer.ip());
+            state.limiter.success_user(uid);
             Ok(Json(json!({ "token": token, "user": user })))
         }
         Err(e) => {
             state.limiter.fail(peer.ip());
+            state.limiter.fail_user(uid);
             Err(e)
         }
     }
@@ -551,7 +747,7 @@ async fn printer_test(u: User, Json(b): Json<PrinterTestReq>) -> R<PrintOutcome>
                 big: false,
             },
             receipt::Block::Qr {
-                data: "https://github.com/tablebill/tablebill".into(),
+                data: "https://github.com/neel28sarkar/tablebill".into(),
             },
             receipt::Block::Rule { ch: '-' },
         ],
@@ -636,6 +832,9 @@ async fn import_menu(u: User, Json(b): Json<CsvReq>) -> R<Value> {
 
 async fn floor(u: User) -> R<Vec<TableStatus>> {
     Ok(Json(run(move || u.store.floor()).await?))
+}
+async fn new_takeaway(u: User) -> R<Order> {
+    Ok(Json(run(move || u.store.new_takeaway(&u.actor)).await?))
 }
 async fn table_order(u: User, Path(id): Path<i64>) -> R<Option<Order>> {
     Ok(Json(run(move || u.store.open_order_for_table(id)).await?))
@@ -735,6 +934,9 @@ async fn send_kot(u: User, Path(id): Path<i64>) -> R<Value> {
     let r = run(move || store.send_kot(&actor, id)).await?;
     match r {
         None => Ok(Json(json!({ "nothing_new": true }))),
+        Some(_) if s.features.kitchen_screen && !s.features.kot_print => {
+            Ok(Json(json!({ "ok": true, "kitchen_screen": true })))
+        }
         Some(r) => {
             let out =
                 printing::print(&s, printing::kitchen_target(&s), r, 1, "TableBill KOT").await;
@@ -1063,12 +1265,23 @@ async fn sales_csv(u: User, Query(q): Query<RangeQ>) -> Result<Response, ApiErro
         .body(Body::from(format!("\u{feff}{csv}")))
         .unwrap())
 }
+/// Last day covered by a range whose end is exclusive (midnight after the last day).
+fn last_day(to: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(to)
+        .map(|d| {
+            (d - chrono::Duration::seconds(1))
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .unwrap_or_else(|_| to.chars().take(10).collect())
+}
+
 fn report_name(from: &str, to: &str) -> String {
     format!(
         "{}_Sales_{}_to_{}.csv",
         chrono::Local::now().format("%Y-%m-%d"),
         &from[..from.len().min(10)],
-        &to[..to.len().min(10)]
+        last_day(to)
     )
 }
 async fn save_report(u: User, Query(q): Query<RangeQ>) -> R<Value> {
@@ -1179,7 +1392,8 @@ async fn system_open(u: User, Json(b): Json<UrlReq>) -> R<Value> {
         "https://wa.me/",
         "https://api.whatsapp.com/",
         "mailto:",
-        "https://github.com/tablebill/",
+        "https://github.com/neel28sarkar/tablebill",
+        "https://neel28sarkar.github.io/tablebill",
     ];
     if !allowed.iter().any(|p| b.url.starts_with(p)) || b.url.contains(['\n', '\r', '"']) {
         return Err(ApiError(Error::invalid("This link cannot be opened")));
@@ -1206,4 +1420,439 @@ async fn system_reveal(u: User, Json(b): Json<RevealReq>) -> R<Value> {
     std::fs::create_dir_all(&dir).map_err(|e| ApiError(Error::Io(e)))?;
     run(move || open::that_detached(&dir).map_err(|e| Error::Other(e.to_string()))).await?;
     Ok(ok())
+}
+
+// ---------------------------------------------------------------- revisions & credit notes
+
+async fn bill_versions(u: User, Path(id): Path<i64>) -> R<Value> {
+    let out = run(move || {
+        let versions = u.store.bill_versions(id)?;
+        let latest = versions
+            .last()
+            .cloned()
+            .ok_or_else(|| Error::not_found("Bill not found"))?;
+        let blocker = u.store.revise_blocker(&u.actor, &latest);
+        let credit_notes = u.store.credit_notes_for_bill(id)?;
+        Ok(json!({ "versions": versions, "credit_notes": credit_notes, "revise_blocker": blocker }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct ReviseReq {
+    #[serde(flatten)]
+    input: tablebill_core::store::ReviseInput,
+    #[serde(default = "yes")]
+    print: bool,
+}
+async fn revise_bill(u: User, Path(id): Path<i64>, Json(b): Json<ReviseReq>) -> R<Value> {
+    let s = u.store.settings();
+    let store = u.store.clone();
+    let actor = u.actor.clone();
+    let bill = run(move || store.revise_bill(&actor, id, &b.input)).await?;
+    let print = if b.print {
+        Some(do_print_bill(&u.store, &s, bill.id).await?)
+    } else {
+        None
+    };
+    Ok(Json(json!({ "bill": bill, "print": print })))
+}
+
+async fn revise_preview(
+    u: User,
+    Path(id): Path<i64>,
+    Json(b): Json<tablebill_core::store::ReviseInput>,
+) -> R<tablebill_core::billing::Totals> {
+    Ok(Json(run(move || u.store.revise_preview(id, &b)).await?))
+}
+
+#[derive(Deserialize)]
+struct CreditNoteReq {
+    amount: i64,
+    reason: String,
+    refund_mode: String,
+    #[serde(default = "yes")]
+    print: bool,
+}
+async fn create_credit_note(
+    u: User,
+    Path(id): Path<i64>,
+    Json(b): Json<CreditNoteReq>,
+) -> R<Value> {
+    let s = u.store.settings();
+    let store = u.store.clone();
+    let actor = u.actor.clone();
+    let cn = run(move || store.create_credit_note(&actor, id, b.amount, &b.reason, &b.refund_mode))
+        .await?;
+    let print = if b.print {
+        let st = u.store.clone();
+        let cid = cn.id;
+        let r = run(move || st.credit_note_receipt(cid)).await?;
+        Some(
+            printing::print(
+                &s,
+                s.printing.bill_printer.clone(),
+                r,
+                1,
+                &format!("Credit note {}", cn.number),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    Ok(Json(json!({ "credit_note": cn, "print": print })))
+}
+async fn list_credit_notes(u: User, Query(q): Query<RangeQ>) -> R<Vec<CreditNote>> {
+    let (from, to) = range(q.from, q.to);
+    Ok(Json(run(move || u.store.credit_notes(&from, &to)).await?))
+}
+async fn credit_note_receipt(u: User, Path(id): Path<i64>) -> R<receipt::Receipt> {
+    Ok(Json(run(move || u.store.credit_note_receipt(id)).await?))
+}
+async fn print_credit_note(u: User, Path(id): Path<i64>) -> R<PrintOutcome> {
+    let s = u.store.settings();
+    let r = run(move || u.store.credit_note_receipt(id)).await?;
+    Ok(Json(
+        printing::print(&s, s.printing.bill_printer.clone(), r, 1, "Credit note").await,
+    ))
+}
+async fn credit_note_pdf(u: User, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (name, bytes) = run(move || u.store.credit_note_pdf(id)).await?;
+    Ok(pdf_response(&name, bytes))
+}
+
+// ---------------------------------------------------------------- accounting export
+
+#[derive(Deserialize, Clone)]
+struct ExportQ {
+    from: Option<String>,
+    to: Option<String>,
+    #[serde(default)]
+    include_exported: Option<String>,
+}
+impl ExportQ {
+    fn all(&self) -> bool {
+        matches!(self.include_exported.as_deref(), Some("1" | "true"))
+    }
+}
+
+fn owner_real(u: &User) -> Result<(), ApiError> {
+    if !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    if u.practice() {
+        return Err(ApiError(Error::invalid(
+            "Accounting export is switched off in practice mode",
+        )));
+    }
+    Ok(())
+}
+
+fn build_export(
+    store: &Store,
+    q: &ExportQ,
+) -> tablebill_core::Result<tablebill_core::tally::Export> {
+    let (from, to) = range(q.from.clone(), q.to.clone());
+    let (bills, cns) = store.export_candidates(&from, &to, q.all())?;
+    let s = store.settings();
+    tablebill_core::tally::build(&s.tally, &s.business.name, &bills, &cns)
+}
+
+async fn accounting_preview(u: User, Query(q): Query<ExportQ>) -> R<Value> {
+    owner_real(&u)?;
+    let out = run(move || {
+        let x = build_export(&u.store, &q)?;
+        Ok(json!({
+            "vouchers": x.vouchers, "bills": x.bill_ids.len(), "credit_notes": x.credit_note_ids.len(),
+            "ledgers": x.ledgers, "skipped": x.skipped,
+        }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn tally_check(u: User) -> R<Value> {
+    owner_real(&u)?;
+    let out = run(move || {
+        let s = u.store.settings();
+        let found = tablebill_core::tally::fetch_ledgers(&s.tally.host, &s.tally.company)?;
+        let l = &s.tally.ledgers;
+        let wanted = [
+            &l.sales,
+            &l.cgst,
+            &l.sgst,
+            &l.service_charge,
+            &l.discount,
+            &l.round_off,
+            &l.cash,
+            &l.upi,
+            &l.card,
+            &l.other,
+            &l.unpaid,
+        ];
+        let missing: Vec<&String> = wanted
+            .into_iter()
+            .filter(|n| !n.trim().is_empty() && !found.iter().any(|f| f.eq_ignore_ascii_case(n)))
+            .collect();
+        Ok(json!({ "connected": true, "ledgers_in_tally": found.len(), "missing": missing }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn tally_send(u: User, Json(q): Json<ExportQ>) -> R<Value> {
+    owner_real(&u)?;
+    let out = run(move || {
+        let x = build_export(&u.store, &q)?;
+        if x.vouchers == 0 {
+            if !x.bill_ids.is_empty() {
+                u.store.mark_exported(&u.actor, &x.bill_ids, &x.credit_note_ids, "Tally")?;
+            }
+            return Ok(json!({ "sent": 0, "skipped": x.skipped }));
+        }
+        let host = u.store.settings().tally.host;
+        let r = tablebill_core::tally::push(&host, &x.xml)?;
+        if r.errors == 0 {
+            u.store.mark_exported(&u.actor, &x.bill_ids, &x.credit_note_ids, "Tally")?;
+        }
+        Ok(json!({ "sent": x.vouchers, "result": r, "skipped": x.skipped, "marked": r.errors == 0 }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+fn tally_file_name(q: &ExportQ) -> String {
+    let (from, to) = range(q.from.clone(), q.to.clone());
+    format!(
+        "{}_Tally-Vouchers_{}_to_{}.xml",
+        chrono::Local::now().format("%Y-%m-%d"),
+        &from[..from.len().min(10)],
+        last_day(&to)
+    )
+}
+
+async fn tally_save(u: User, Json(q): Json<ExportQ>) -> R<Value> {
+    owner_real(&u)?;
+    let name = tally_file_name(&q);
+    let out = run(move || {
+        let x = build_export(&u.store, &q)?;
+        let path = u.store.save_export("Accounting", &name, x.xml.as_bytes())?;
+        u.store
+            .mark_exported(&u.actor, &x.bill_ids, &x.credit_note_ids, "Tally XML file")?;
+        Ok(json!({ "path": path.to_string_lossy(), "vouchers": x.vouchers, "skipped": x.skipped }))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+async fn tally_xml(u: User, Query(q): Query<ExportQ>) -> Result<Response, ApiError> {
+    owner_real(&u)?;
+    let name = tally_file_name(&q);
+    let x = run(move || build_export(&u.store, &q)).await?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{name}\""),
+        )
+        .header(
+            "x-bill-ids",
+            x.bill_ids
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .header(
+            "x-credit-note-ids",
+            x.credit_note_ids
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .body(Body::from(x.xml))
+        .unwrap())
+}
+
+#[derive(Deserialize)]
+struct MarkReq {
+    bill_ids: Vec<i64>,
+    credit_note_ids: Vec<i64>,
+    #[serde(default)]
+    target: String,
+}
+async fn accounting_mark(u: User, Json(b): Json<MarkReq>) -> R<Value> {
+    owner_real(&u)?;
+    let target = if b.target.is_empty() {
+        "accounting".to_string()
+    } else {
+        b.target
+    };
+    run(move || {
+        u.store
+            .mark_exported(&u.actor, &b.bill_ids, &b.credit_note_ids, &target)
+    })
+    .await?;
+    Ok(ok())
+}
+
+// ---------------------------------------------------------------- help, onboarding, practice
+
+async fn onboarding(u: User, Path(key): Path<String>) -> R<Value> {
+    if !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    run(move || u.store.mark_onboarding(&key)).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct GuideReq {
+    /// "user-guide" | "cheat-sheet" | "waiter-card"
+    name: String,
+}
+/// Open a bundled guide PDF in the computer's PDF viewer.
+async fn open_guide(u: User, Json(b): Json<GuideReq>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let file = match b.name.as_str() {
+        "cheat-sheet" => "TableBill-Counter-Cheat-Sheet.pdf",
+        "waiter-card" => "TableBill-Waiter-Card.pdf",
+        _ => "TableBill-User-Guide.pdf",
+    };
+    let bytes = assets::get(&format!("manual/{file}"))
+        .ok_or_else(|| ApiError(Error::not_found("Guide not found")))?;
+    let path = run(move || u.store.save_export("Guides", file, &bytes)).await?;
+    run(move || open::that_detached(&path).map_err(|e| Error::Other(e.to_string()))).await?;
+    Ok(ok())
+}
+
+async fn practice_start(State(state): State<Shared>, u: User) -> R<Value> {
+    if u.practice() {
+        return Err(ApiError(Error::Conflict("Already in practice mode".into())));
+    }
+    let st = state.clone();
+    let p = tokio::task::spawn_blocking(move || crate::practice::open(&st))
+        .await
+        .map_err(|e| ApiError(Error::Other(e.to_string())))??;
+    let device = format!("Practice ({})", u.actor.name);
+    let token = run(move || p.practice_session(&device)).await?;
+    Ok(Json(json!({ "token": format!("prac_{token}") })))
+}
+
+async fn practice_reset(State(state): State<Shared>, u: User) -> R<Value> {
+    if !u.practice() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    tokio::task::spawn_blocking(move || crate::practice::reset(&state))
+        .await
+        .map_err(|e| ApiError(Error::Other(e.to_string())))?;
+    Ok(ok())
+}
+
+// ---------------------------------------------------------------- approved devices
+
+#[derive(Deserialize)]
+struct DeviceReq {
+    name: String,
+}
+async fn device_request(
+    State(state): State<Shared>,
+    Open { store }: Open,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(b): Json<DeviceReq>,
+) -> R<Value> {
+    if is_local(&peer) {
+        return Err(ApiError(Error::invalid(
+            "The main computer doesn't need approval",
+        )));
+    }
+    state.limiter.check(peer.ip())?;
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let ip = peer.ip().to_string();
+    let (d, key) = run(move || store.request_device(&b.name, &ua, &ip)).await?;
+    Ok(Json(json!({ "code": d.code, "key": key })))
+}
+async fn device_check(Open { store }: Open, headers: axum::http::HeaderMap) -> R<Value> {
+    let key = headers
+        .get("x-tablebill-device")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let st = run(move || store.device_by_key(&key))
+        .await?
+        .map(|d| d.status)
+        .unwrap_or_else(|| "none".into());
+    Ok(Json(json!({ "status": st })))
+}
+async fn list_devices(u: User) -> R<Vec<tablebill_core::model::Device>> {
+    Ok(Json(run(move || u.store.devices(&u.actor)).await?))
+}
+async fn approve_device(u: User, Path(id): Path<i64>) -> R<Value> {
+    if !u.local {
+        return Err(ApiError(Error::invalid(
+            "Approve new devices on the main computer",
+        )));
+    }
+    run(move || u.store.decide_device(&u.actor, id, true)).await?;
+    Ok(ok())
+}
+async fn remove_device(u: User, Path(id): Path<i64>) -> R<Value> {
+    run(move || u.store.decide_device(&u.actor, id, false)).await?;
+    Ok(ok())
+}
+
+/// Make a new Wi-Fi certificate (if the old one may have been copied).
+/// Every phone must install the new one.
+async fn replace_certificate(State(state): State<Shared>, u: User) -> R<Value> {
+    if !u.local || u.practice() {
+        return Err(ApiError(Error::invalid(
+            "Replace the certificate on the main computer, outside practice mode",
+        )));
+    }
+    let info = run(move || {
+        crate::tls::replace(&u.store, &u.actor)
+            .map(|a| a.info)
+            .map_err(|e| Error::invalid(&e))
+    })
+    .await?;
+    let _ = state
+        .events
+        .send(json!({ "event": "certificate.replaced", "data": {} }).to_string());
+    Ok(Json(json!({ "certificate": info })))
+}
+
+// ---------------------------------------------------------------- kitchen screen
+
+async fn kitchen_board(u: User) -> R<Vec<tablebill_core::model::KitchenTicket>> {
+    Ok(Json(run(move || u.store.kitchen_board()).await?))
+}
+/// What the kitchen screen needs (a kitchen sign-in can't read settings).
+async fn kitchen_info(u: User) -> R<Value> {
+    let s = u.store.settings();
+    Ok(Json(
+        json!({ "business_name": s.business.name, "appearance": s.appearance }),
+    ))
+}
+#[derive(Deserialize)]
+struct KotStatusReq {
+    status: String,
+}
+async fn kitchen_status(
+    u: User,
+    Path(id): Path<i64>,
+    Json(b): Json<KotStatusReq>,
+) -> R<tablebill_core::model::KitchenTicket> {
+    Ok(Json(
+        run(move || u.store.set_kot_status(&u.actor, id, &b.status)).await?,
+    ))
 }

@@ -24,6 +24,7 @@ pub mod receipt;
 pub mod security;
 pub mod settings;
 pub mod store;
+pub mod tally;
 pub mod upi;
 
 pub use error::{Error, Result};

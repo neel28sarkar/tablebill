@@ -1,15 +1,15 @@
-# Builds installers for every platform when a version tag (v1.2.3) is pushed,
-# and attaches them to a draft GitHub Release for a maintainer to publish.
+# Builds every download when a version tag (v1.2.3) is pushed, and publishes
+# the GitHub Release only when all the main downloads were built successfully.
+# Nobody ever has to build TableBill on their own computer.
 #
-#   Windows  x64 + ARM64   .exe (NSIS) and .msi
-#   macOS    one universal app (Intel + Apple Silicon)   .dmg
-#   Linux    x64 + ARM64   .deb, .rpm, .AppImage
-#   Plus the stand-alone tablebill-server for each platform.
+#   Installers:   Windows x64 (.exe, .msi) · macOS universal (.dmg) · Linux x64 (.deb, .rpm, .AppImage)
+#   Web app:      ready-to-run folders for Windows, Mac (universal) and Linux
+#   Guides:       User Guide, Counter Cheat Sheet, Waiter Card (PDF)
+#   Extras:       Windows ARM64 and Linux ARM64 builds (included when they succeed)
+#   Checksums:    SHA256SUMS.txt for every file
 #
-# Optional signing secrets (builds work without them, with OS warnings):
-#   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
-#            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
-#   Windows: sign the files with SignPath (free for open source) — see docs/RELEASING.md
+# Signing is not set up yet, so Windows and macOS ask once before the first
+# open (see docs/RELEASING.md and the download page).
 
 name: Release
 
@@ -17,40 +17,83 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.2.0
+        required: true
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  # One draft release that every job adds files to (avoids duplicate drafts).
+  create:
+    runs-on: ubuntu-22.04
+    outputs:
+      release_id: ${{ steps.r.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - id: r
+        name: Create or reuse the draft release
+        run: |
+          VERSION="${TAG#v}"
+          # Release notes: the CHANGELOG section for this version, plus download help.
+          awk -v v="## $VERSION" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md
+          cat >> notes.md <<EOF
+
+          ---
+          ### Which file do I download?
+          **Easiest:** open the download page — https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/ — it picks the right file for your computer.
+
+          | Your computer | Download |
+          |---|---|
+          | Windows | \`TableBill_${VERSION}_x64-setup.exe\` |
+          | Mac (any, Intel or Apple) | \`TableBill_${VERSION}_universal.dmg\` |
+          | Linux (Ubuntu, Mint, Debian) | \`TableBill_${VERSION}_amd64.deb\` |
+          | Use in a browser, no install | \`TableBill_${VERSION}_web-app_…\` for your system |
+          | Phones / tablets | Nothing to download: switch on *Waiter phones* on the counter computer |
+
+          The **User Guide** (PDF) is attached below. Check files with \`SHA256SUMS.txt\`.
+          EOF
+          if gh release view "$TAG" --json id >/dev/null 2>&1; then
+            gh release edit "$TAG" --draft=true --notes-file notes.md
+          else
+            gh release create "$TAG" --draft --title "TableBill $TAG" --notes-file notes.md --verify-tag
+          fi
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------- installers
   desktop:
-    name: ${{ matrix.name }}
+    name: Installer · ${{ matrix.name }}
+    needs: create
+    # ARM builds are extras: if one fails, the release still goes out without it.
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Windows x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            args: --target x86_64-pc-windows-msvc
-          - name: Windows ARM64
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            args: --target aarch64-pc-windows-msvc
-          - name: macOS universal
-            os: macos-latest
-            target: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin
-          - name: Linux x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            args: ''
-          - name: Linux ARM64
-            os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            args: ''
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, args: --target x86_64-pc-windows-msvc, optional: false }
+          - { name: macOS universal, os: macos-latest, target: 'aarch64-apple-darwin,x86_64-apple-darwin', args: --target universal-apple-darwin, optional: false }
+          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, args: '', optional: false }
+          - { name: Windows ARM64, os: windows-11-arm, target: aarch64-pc-windows-msvc, args: --target aarch64-pc-windows-msvc, optional: true }
+          - { name: Linux ARM64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, args: '', optional: true }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -75,58 +118,117 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: TableBill ${{ github.ref_name }}
-          releaseBody: See CHANGELOG.md. Download the file for your computer below.
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create.outputs.release_id }}
           args: ${{ matrix.args }}
 
-  server:
-    name: Server ${{ matrix.target }}
+  # ---------------------------------------------------------------- web app
+  webapp:
+    name: Web app · ${{ matrix.name }}
+    needs: create
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: .exe }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, ext: .exe }
-          - { os: macos-latest, target: aarch64-apple-darwin, ext: '' }
-          - { os: macos-latest, target: x86_64-apple-darwin, ext: '' }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, ext: '' }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, ext: '' }
+          - { name: Windows, os: windows-latest, kind: windows, optional: false }
+          - { name: Mac universal, os: macos-latest, kind: mac, optional: false }
+          - { name: Linux x64, os: ubuntu-22.04, kind: linux-x64, optional: false }
+          - { name: Linux ARM64, os: ubuntu-22.04-arm, kind: linux-arm64, optional: true }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.kind == 'mac' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-${{ matrix.kind }}
       - uses: ilammy/setup-nasm@v1
         if: runner.os == 'Windows'
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
-      - run: npm ci && npm run build
+      - name: Build the screens
+        run: npm ci && npm run build
         working-directory: ui
-      - run: cargo build --release -p tablebill-server --target ${{ matrix.target }}
-      - name: Package
+      - name: Build and package
         shell: bash
         run: |
-          name=tablebill-server-${{ github.ref_name }}-${{ matrix.target }}${{ matrix.ext }}
-          cp target/${{ matrix.target }}/release/tablebill-server${{ matrix.ext }} "$name"
-          echo "ASSET=$name" >> "$GITHUB_ENV"
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+          VERSION="${TAG#v}"
+          D="TableBill-web-app"
+          mkdir -p "$D/Guides"
+          cp docs/manual/pdf/*.pdf "$D/Guides/"
+          case "${{ matrix.kind }}" in
+            windows)
+              cargo build --release -p tablebill-server
+              mkdir -p "$D/bin/windows-x64"
+              cp target/release/tablebill-server.exe "$D/bin/windows-x64/"
+              cp "packaging/Start TableBill (web).bat" "packaging/Start TableBill for waiter phones (web).bat" "$D/"
+              OUT="TableBill_${VERSION}_web-app_windows.zip"
+              7z a -tzip "$OUT" "$D" >/dev/null ;;
+            mac)
+              for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release -p tablebill-server --target $t; done
+              mkdir -p "$D/bin/macos"
+              lipo -create -output "$D/bin/macos/tablebill-server" \
+                target/aarch64-apple-darwin/release/tablebill-server target/x86_64-apple-darwin/release/tablebill-server
+              codesign --force --sign - "$D/bin/macos/tablebill-server"
+              lipo -info "$D/bin/macos/tablebill-server"
+              cp "packaging/Start TableBill (web).command" "packaging/Start TableBill for waiter phones (web).command" "$D/"
+              chmod +x "$D"/*.command "$D/bin/macos/tablebill-server"
+              OUT="TableBill_${VERSION}_web-app_mac-universal.zip"
+              ditto -c -k --keepParent "$D" "$OUT" ;;
+            linux-*)
+              cargo build --release -p tablebill-server
+              ARCH="${{ matrix.kind }}"
+              mkdir -p "$D/bin/$ARCH"
+              cp target/release/tablebill-server "$D/bin/$ARCH/"
+              cp packaging/start-tablebill-web.sh "$D/"
+              chmod +x "$D/start-tablebill-web.sh" "$D/bin/$ARCH/tablebill-server"
+              OUT="TableBill_${VERSION}_web-app_${ARCH}.tar.gz"
+              tar -czf "$OUT" "$D" ;;
+          esac
+          # Quick check that the program really runs before it is published.
+          BIN=$(find "$D/bin" -type f -name 'tablebill-server*' | head -1)
+          "$BIN" --help 2>&1 | head -1
+          gh release upload "$TAG" "$OUT" --clobber
+
+  # ---------------------------------------------------------------- publish
+  publish:
+    name: Publish the release
+    needs: [create, desktop, webapp]
+    # The next step checks every main download exists; optional ARM builds may be missing.
+    if: always() && needs.create.result == 'success' && needs.desktop.result == 'success' && needs.webapp.result == 'success'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
         with:
-          draft: true
-          files: ${{ env.ASSET }}
+          ref: ${{ env.TAG }}
+      - name: Attach the guides
+        run: gh release upload "$TAG" docs/manual/pdf/*.pdf --clobber
+      - name: Check every main download is there
+        run: |
+          V="${TAG#v}"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort > have.txt
+          cat have.txt
+          for want in "_x64-setup.exe" "_universal.dmg" "_amd64.deb" "_amd64.AppImage" \
+                      "web-app_windows.zip" "web-app_mac-universal.zip" "web-app_linux-x64.tar.gz" \
+                      "TableBill-User-Guide.pdf"; do
+            grep -q -- "$want" have.txt || { echo "::error::Missing download: *$want"; exit 1; }
+          done
+      - name: Checksums
+        run: |
+          mkdir dl && cd dl
+          gh release download "$TAG" --clobber
+          rm -f SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          cd .. && cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+      - name: Publish
+        run: gh release edit "$TAG" --draft=false --latest

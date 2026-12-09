@@ -12,18 +12,22 @@ pub enum Role {
     Owner,
     /// Staff / waiter: take orders, print bills, mark paid.
     Staff,
+    /// Kitchen screen only: sees KOTs and marks them ready. Nothing else.
+    Kitchen,
 }
 impl Role {
     pub fn as_str(&self) -> &'static str {
         match self {
             Role::Owner => "owner",
             Role::Staff => "staff",
+            Role::Kitchen => "kitchen",
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
         match s {
             "owner" => Some(Role::Owner),
             "staff" => Some(Role::Staff),
+            "kitchen" => Some(Role::Kitchen),
             _ => None,
         }
     }
@@ -117,7 +121,12 @@ impl OrderLine {
 pub struct Order {
     pub id: i64,
     pub table_id: i64,
+    /// Table name, or "Takeaway #12" for takeaway orders.
     pub table_name: String,
+    /// "dine_in" or "takeaway".
+    pub kind: String,
+    /// Takeaway token number for the day.
+    pub token: Option<i64>,
     pub status: String,
     pub guests: Option<i64>,
     pub opened_at: String,
@@ -138,6 +147,8 @@ pub struct TableStatus {
     pub amount: Paise,
     /// Items not yet sent to the kitchen.
     pub pending_kot: i64,
+    /// A takeaway order (the "table" is a hidden slot named "Takeaway #n").
+    pub takeaway: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -168,6 +179,20 @@ pub enum BillStatus {
     Paid,
     Cancelled,
 }
+impl Bill {
+    /// "26-27/0042" or "26-27/0042 (Rev 1)".
+    pub fn display_number(&self) -> String {
+        if self.revision > 0 {
+            format!("{} (Rev {})", self.number, self.revision)
+        } else {
+            self.number.clone()
+        }
+    }
+    pub fn root(&self) -> i64 {
+        self.root_id.unwrap_or(self.id)
+    }
+}
+
 impl BillStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -189,8 +214,20 @@ impl BillStatus {
 pub struct Bill {
     pub id: i64,
     pub number: String,
+    /// 0 = first print, 1, 2… = revised copies.
+    pub revision: i64,
+    /// First version of this bill (None on the first version).
+    pub root_id: Option<i64>,
+    /// Set on old copies: the id of the version that replaced it.
+    pub superseded_by: Option<i64>,
+    pub revise_reason: Option<String>,
+    pub revised_at: Option<String>,
+    /// When the bill was sent to Tally / accounting.
+    pub exported_at: Option<String>,
     pub order_id: i64,
     pub table_name: String,
+    /// "dine_in" or "takeaway".
+    pub order_kind: String,
     pub created_at: String,
     pub created_by: Option<String>,
     pub guests: Option<i64>,
@@ -220,6 +257,26 @@ pub struct Bill {
     pub print_count: i64,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
+}
+
+/// A credit note: money given back (fully or partly) against a paid bill,
+/// e.g. a wrong charge found after the bill went to accounting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreditNote {
+    pub id: i64,
+    pub number: String,
+    pub bill_id: i64,
+    pub bill_number: String,
+    pub created_at: String,
+    pub created_by: Option<String>,
+    pub reason: String,
+    pub taxable: Paise,
+    pub cgst: Paise,
+    pub sgst: Paise,
+    pub gst_rate_bp: BasisPoints,
+    pub total: Paise,
+    pub refund_mode: String,
+    pub exported_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -294,6 +351,14 @@ pub struct SalesReport {
     pub by_mode: Vec<ModeTotal>,
     pub items: Vec<ItemTotal>,
     pub cancelled: Vec<CancelledBill>,
+    pub takeaway_bills: i64,
+    pub takeaway_total: Paise,
+    /// Bills changed after printing (latest copy counted, old copies kept).
+    pub revised_bills: i64,
+    pub credit_notes: i64,
+    pub credit_note_total: Paise,
+    /// Net sales minus credit notes.
+    pub net_after_credit_notes: Paise,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -302,4 +367,38 @@ pub struct CancelledBill {
     pub total: Paise,
     pub reason: String,
     pub cancelled_at: String,
+}
+
+/// A phone or tablet that may use TableBill over Wi-Fi.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    /// 4-digit code shown on the device and at the counter, to match them up.
+    pub code: String,
+    /// "pending" | "approved" | "revoked"
+    pub status: String,
+    pub user_agent: String,
+    pub ip: String,
+    pub created_at: String,
+    pub approved_at: Option<String>,
+    pub last_seen: Option<String>,
+}
+
+/// A KOT as the kitchen screen shows it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KitchenTicket {
+    pub id: i64,
+    pub order_id: i64,
+    /// 1 for the first KOT of an order; 2, 3 … are additions ("ADD").
+    pub kot_no: i64,
+    /// "Table 4" or "Takeaway #12".
+    pub place: String,
+    pub takeaway: bool,
+    pub lines: Vec<crate::receipt::KotLine>,
+    pub sent_by: String,
+    pub created_at: String,
+    /// "new" (cooking) | "ready" | "served"
+    pub status: String,
+    pub ready_at: Option<String>,
 }

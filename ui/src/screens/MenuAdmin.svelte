@@ -117,7 +117,7 @@
 </script>
 
 <div class="layout">
-  <aside class="cats">
+  <aside class="cats" data-tour="menu-categories">
     <div class="row" style="padding:0 8px 8px"><h3 class="grow">Categories</h3>
       <button class="btn ghost icon" title="Add category" onclick={() => (catEdit = { id: 0, name: '', sort: categories.length, active: true })}><Icon name="plus" /></button>
     </div>
@@ -134,8 +134,8 @@
     <header class="top">
       <h1 class="grow">Menu</h1>
       <input class="field" style="width:min(220px,40vw)" placeholder="Search" bind:value={q} />
-      <button class="btn" onclick={() => (importing = '')}><Icon name="upload" />Import</button>
-      <button class="btn primary" onclick={newItem}><Icon name="plus" />Add item</button>
+      <button class="btn" data-tour="menu-import" title="Import a menu from Excel / Google Sheets (CSV)" onclick={() => (importing = '')}><Icon name="upload" />Import</button>
+      <button class="btn primary" data-tour="menu-add" title="Add a new item to the menu" onclick={newItem}><Icon name="plus" />Add item</button>
     </header>
     <div class="card">
       {#if shown.length}
