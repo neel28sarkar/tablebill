@@ -104,7 +104,9 @@ jobs:
       matrix:
         include:
           - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, args: --target x86_64-pc-windows-msvc }
-          - { name: macOS universal, os: macos-latest, target: 'aarch64-apple-darwin,x86_64-apple-darwin', args: --target universal-apple-darwin }
+          # Intel Mac machines: GitHub's Apple-chip pool is often full. The
+          # universal app (Intel + Apple chips) builds the same on either.
+          - { name: macOS universal, os: macos-15-intel, target: 'aarch64-apple-darwin,x86_64-apple-darwin', args: --target universal-apple-darwin }
           - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, args: '' }
           - { name: Windows ARM64, os: windows-11-arm, target: aarch64-pc-windows-msvc, args: --target aarch64-pc-windows-msvc }
           - { name: Linux ARM64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, args: '' }
@@ -156,15 +158,12 @@ jobs:
           # Windows 7 and 8 (and 32-bit Windows 10): Rust's normal Windows
           # programs need Windows 10, so these use Rust's Windows 7 targets
           # (built with the standard library compiled for them).
-          # Not required yet (they use Rust nightly): if one fails, the release
-          # still goes out and its web app says so on Windows 7/8.
-          - { name: Windows 7/8 64-bit, os: windows-latest, dir: windows7-x64, exe: tablebill-server.exe, win7: x86_64-win7-windows-msvc, optional: true }
-          - { name: Windows 7/8 32-bit, os: windows-latest, dir: windows7-x86, exe: tablebill-server.exe, win7: i686-win7-windows-msvc, optional: true }
-          - { name: Mac universal, os: macos-latest, dir: macos, exe: tablebill-server }
+          - { name: Windows 7/8 64-bit, os: windows-latest, dir: windows7-x64, exe: tablebill-server.exe, win7: x86_64-win7-windows-msvc }
+          - { name: Windows 7/8 32-bit, os: windows-latest, dir: windows7-x86, exe: tablebill-server.exe, win7: i686-win7-windows-msvc }
+          - { name: Mac universal, os: macos-15-intel, dir: macos, exe: tablebill-server }
           - { name: Linux x64, os: ubuntu-22.04, dir: linux-x64, exe: tablebill-server }
           - { name: Linux ARM64, os: ubuntu-22.04-arm, dir: linux-arm64, exe: tablebill-server }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -246,11 +245,8 @@ jobs:
           D="TableBill-web-app"
           mkdir -p "$D/bin" "$D/Guides"
           cp -r programs/* "$D/bin/"
-          for d in windows-x64 windows-arm64 macos linux-x64 linux-arm64; do
+          for d in windows-x64 windows-arm64 windows7-x64 windows7-x86 macos linux-x64 linux-arm64; do
             test -d "$D/bin/$d" || { echo "::error::Missing the $d program"; exit 1; }
-          done
-          for d in windows7-x64 windows7-x86; do
-            test -d "$D/bin/$d" || echo "::warning::No $d program in this release (Windows 7/8 build failed)"
           done
           chmod +x "$D"/bin/*/tablebill-server* || true
           cp "packaging/Start TableBill (web).bat" "packaging/Start TableBill for waiter phones (web).bat" \

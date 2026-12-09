@@ -4,8 +4,6 @@
 - **Windows 7, 8 and 32-bit Windows:** the web app now runs there (programs made for Windows 7/8, 64-bit and 32-bit; the launcher picks the right one). Use Chrome 109+ or Firefox 115+.
 - The download page sees Windows 7/8 or 32-bit Windows and offers the web app with simple steps; the Windows installer explains the same if it is opened there, instead of failing.
 - Old browsers (Internet Explorer, very old Chrome) show "open TableBill in Chrome or Firefox" instead of a blank page; colours fall back properly in Chrome 109 and Safari 15.
-
-## 0.2.0
 - **Split bill:** bill only some items of a table now and the rest later; each split bill has its own number and prints "Split bill 1, 2…". ₹ discounts on an item are shared fairly between the bills.
 - **Split payment:** pay one bill in parts (cash + UPI, or each guest pays a share with "Share equally"); every part prints on the bill, and reports, the day closing and Tally count each part under its own mode.
 - **Merge tables:** bring another table's order onto this table; the kitchen status is kept and the other table is freed.
