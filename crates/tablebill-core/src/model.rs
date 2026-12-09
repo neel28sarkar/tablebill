@@ -214,6 +214,9 @@ impl BillStatus {
 pub struct Bill {
     pub id: i64,
     pub number: String,
+    /// Seller's GSTIN printed on this bill (empty when no GST was charged).
+    #[serde(default)]
+    pub gstin: String,
     /// 0 = first print, 1, 2… = revised copies.
     pub revision: i64,
     /// First version of this bill (None on the first version).
@@ -265,6 +268,9 @@ pub struct Bill {
 pub struct CreditNote {
     pub id: i64,
     pub number: String,
+    /// Seller's GSTIN, taken from the bill (empty when no GST).
+    #[serde(default)]
+    pub gstin: String,
     pub bill_id: i64,
     pub bill_number: String,
     pub created_at: String,

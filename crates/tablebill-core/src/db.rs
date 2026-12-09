@@ -257,6 +257,17 @@ const MIGRATIONS: &[&str] = &[
         created_at TEXT NOT NULL
     );
     "#,
+    // v2 — every GST bill and credit note keeps the GSTIN it was issued
+    // with, for good (the law requires it on the invoice; later changes to
+    // the settings must never alter an issued bill).
+    r#"
+    ALTER TABLE bills ADD COLUMN gstin TEXT NOT NULL DEFAULT '';
+    ALTER TABLE credit_notes ADD COLUMN gstin TEXT NOT NULL DEFAULT '';
+    CREATE TRIGGER bills_gstin_locked BEFORE UPDATE OF gstin ON bills
+    BEGIN SELECT RAISE(ABORT, 'The GSTIN on an issued bill cannot be changed'); END;
+    CREATE TRIGGER credit_notes_gstin_locked BEFORE UPDATE OF gstin ON credit_notes
+    BEGIN SELECT RAISE(ABORT, 'The GSTIN on an issued credit note cannot be changed'); END;
+    "#,
 ];
 
 fn apply_key(conn: &Connection, key_hex: &str) -> Result<()> {

@@ -485,18 +485,64 @@ impl Settings {
                 "GST can only be charged with a GSTIN. Add your GSTIN under Restaurant, or switch GST off",
             ));
         }
-        if !gstin.is_empty()
-            && (gstin.len() != 15 || !gstin.chars().all(|c| c.is_ascii_alphanumeric()))
-        {
-            return Err(Error::invalid("GSTIN must be 15 letters and numbers"));
+        if !gstin.is_empty() {
+            check_gstin(gstin)?;
         }
         Ok(())
     }
 }
 
+/// A GSTIN is 15 characters: state code (2 digits), PAN (5 letters,
+/// 4 digits, 1 letter), entity number, "Z", and a check character that
+/// catches most typing mistakes.
+pub fn check_gstin(gstin: &str) -> crate::Result<()> {
+    const CH: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let g: Vec<u8> = gstin.trim().to_ascii_uppercase().into_bytes();
+    let digit = |c: u8| c.is_ascii_digit();
+    let letter = |c: u8| c.is_ascii_uppercase();
+    let shape_ok = g.len() == 15
+        && g[..2].iter().all(|&c| digit(c))
+        && g[2..7].iter().all(|&c| letter(c))
+        && g[7..11].iter().all(|&c| digit(c))
+        && letter(g[11])
+        && (digit(g[12]) || letter(g[12]))
+        && g[12] != b'0'
+        && g[13] == b'Z'
+        && (digit(g[14]) || letter(g[14]));
+    if !shape_ok {
+        return Err(crate::Error::invalid(
+            "GSTIN should be 15 characters, like 27AAPFU0939F1ZV (state code, PAN, entity number, Z, check letter)",
+        ));
+    }
+    let sum: usize = g[..14]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let v = CH.iter().position(|x| x == c).unwrap_or(0) * if i % 2 == 0 { 1 } else { 2 };
+            v / 36 + v % 36
+        })
+        .sum();
+    if CH[(36 - sum % 36) % 36] != g[14] {
+        return Err(crate::Error::invalid(
+            "This GSTIN doesn't look right — please check it for a typing mistake",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gstin_check() {
+        assert!(check_gstin("27AAPFU0939F1ZV").is_ok());
+        assert!(check_gstin("27aapfu0939f1zv").is_ok());
+        assert!(check_gstin("24AAACC1206D1ZM").is_ok());
+        assert!(check_gstin("27AAPFU0939F1ZW").is_err()); // wrong check letter
+        assert!(check_gstin("27AAPFU0939F1Z").is_err()); // too short
+        assert!(check_gstin("27AAPFU093XF1ZV").is_err()); // letter in the PAN digits
+        assert!(check_gstin("27AAPFU0939F1YV").is_err()); // no Z
+    }
     #[test]
     fn address_style() {
         let b = Business {

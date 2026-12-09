@@ -52,7 +52,7 @@ fn full_service_flow() {
 
     let mut st = s.settings();
     st.features.gst_enabled = true;
-    st.business.gstin = "19ABCDE1234F1Z5".into();
+    st.business.gstin = "19ABCDE1234F1ZX".into();
     st.features.gst_rate_bp = 500;
     st.features.kot_enabled = true;
     st.features.service_charge_enabled = true;
@@ -291,7 +291,7 @@ fn discounts_on_bill() {
     let (t, pbm, chai) = seed(&s, &a);
     let mut st = s.settings();
     st.features.gst_enabled = true;
-    st.business.gstin = "19ABCDE1234F1Z5".into();
+    st.business.gstin = "19ABCDE1234F1ZX".into();
     st.business.address_line1 = "12 Park Street".into();
     st.business.city = "Kolkata".into();
     st.business.pin = "700016".into();
@@ -385,7 +385,7 @@ fn revise_keeps_every_copy() {
     let (t, pbm, chai) = seed(&s, &a);
     let mut st = s.settings();
     st.features.gst_enabled = true;
-    st.business.gstin = "19ABCDE1234F1Z5".into();
+    st.business.gstin = "19ABCDE1234F1ZX".into();
     st.features.service_charge_enabled = true;
     s.save_settings(&a, st).unwrap();
     s.add_item(&a, t.id, pbm.id, "Full", 1, "").unwrap();

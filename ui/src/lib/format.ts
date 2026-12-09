@@ -81,3 +81,17 @@ export function discountText(d: { type: string; value?: number } | undefined): s
   if (!d || d.type === 'none' || !d.value) return '';
   return d.type === 'percent' ? `${bpLabel(d.value)}% off` : `${rupees(d.value)} off`;
 }
+
+/** GSTIN check: shape plus check character (same rule as the server). Returns an error message, or '' if fine. */
+export function gstinProblem(raw: string): string {
+  const g = (raw || '').trim().toUpperCase();
+  if (!g) return '';
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return 'A GSTIN has 15 characters, like 27AAPFU0939F1ZV.';
+  const C = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = C.indexOf(g[i]) * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  return C[(36 - (sum % 36)) % 36] === g[14] ? '' : "This GSTIN doesn't look right — please check for a typing mistake.";
+}

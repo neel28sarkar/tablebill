@@ -223,7 +223,9 @@ fn item_table(cols: usize, items: &[ItemRow], show_rate: bool) -> Vec<Block> {
     blocks
 }
 
-fn header(s: &Settings, blocks: &mut Vec<Block>) {
+/// Shop name, address, phone, GSTIN and FSSAI. `gstin` is the one stored on
+/// the document (bills and credit notes keep the GSTIN they were issued with).
+fn header(s: &Settings, blocks: &mut Vec<Block>, gstin: &str) {
     let b = &s.business;
     if !b.name.trim().is_empty() {
         blocks.push(text(b.name.trim(), Align::Center, true, true));
@@ -239,9 +241,9 @@ fn header(s: &Settings, blocks: &mut Vec<Block>) {
             false,
         ));
     }
-    if s.features.gst_enabled && !b.gstin.trim().is_empty() {
+    if !gstin.trim().is_empty() {
         blocks.push(text(
-            format!("GSTIN: {}", b.gstin.trim().to_uppercase()),
+            format!("GSTIN: {}", gstin.trim().to_uppercase()),
             Align::Center,
             false,
             false,
@@ -262,11 +264,11 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     let cols = s.printing.columns();
     let mut b = Vec::new();
     practice_banner(s, &mut b);
-    header(s, &mut b);
+    header(s, &mut b, &bill.gstin);
     b.push(Block::Rule { ch: '-' });
     let title = if bill.status == BillStatus::Cancelled {
         "CANCELLED BILL"
-    } else if bill.gst_rate_bp > 0 && !s.business.gstin.trim().is_empty() {
+    } else if bill.gst_rate_bp > 0 && !bill.gstin.trim().is_empty() {
         "TAX INVOICE"
     } else {
         "BILL"
@@ -474,7 +476,7 @@ pub fn credit_note(s: &Settings, cn: &CreditNote) -> Receipt {
     let cols = s.printing.columns();
     let mut b = Vec::new();
     practice_banner(s, &mut b);
-    header(s, &mut b);
+    header(s, &mut b, &cn.gstin);
     b.push(Block::Rule { ch: '-' });
     b.push(text("CREDIT NOTE", Align::Center, true, false));
     b.push(row(format!("No: {}", cn.number), ""));

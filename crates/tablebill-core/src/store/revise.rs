@@ -37,6 +37,7 @@ fn map_credit_note(r: &Row) -> rusqlite::Result<CreditNote> {
     Ok(CreditNote {
         id: r.get("id")?,
         number: r.get("number")?,
+        gstin: r.get("gstin")?,
         bill_id: r.get("bill_id")?,
         bill_number: r.get("bill_number")?,
         created_at: r.get("created_at")?,
@@ -293,9 +294,9 @@ impl Store {
             "INSERT INTO bills (number, series, seq, revision, root_id, revise_reason, revised_at, order_id, table_name,
                 guests, created_at, created_by, lines, subtotal, item_discount, discount, discount_label, service_charge,
                 service_charge_bp, taxable, cgst, sgst, gst_rate_bp, prices_include_gst, round_off, total,
-                customer_name, customer_phone, order_kind)
+                customer_name, customer_phone, order_kind, gstin)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+                ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
             params![
                 old.number,
                 series,
@@ -326,6 +327,14 @@ impl Store {
                 clean(&input.customer_name, 60).or(old.customer_name.clone()),
                 clean(&input.customer_phone, 20).or(old.customer_phone.clone()),
                 old.order_kind,
+                // A revised copy keeps the GSTIN the bill was issued with.
+                if charges.gst_rate_bp.unwrap_or(0) == 0 {
+                    String::new()
+                } else if !old.gstin.is_empty() {
+                    old.gstin.clone()
+                } else {
+                    s.business.gstin.trim().to_uppercase()
+                },
             ],
         )?;
         let new_id = tx.last_insert_rowid();
@@ -425,8 +434,8 @@ impl Store {
         let number = format!("CN/{series}/{seq:04}");
         tx.execute(
             "INSERT INTO credit_notes (number, series, seq, bill_id, bill_number, created_at, created_by, reason,
-                taxable, cgst, sgst, gst_rate_bp, total, refund_mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                taxable, cgst, sgst, gst_rate_bp, total, refund_mode, gstin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 number,
                 series,
@@ -441,7 +450,8 @@ impl Store {
                 sgst,
                 rate,
                 amount,
-                mode
+                mode,
+                if rate > 0 { bill.gstin.clone() } else { String::new() }
             ],
         )?;
         let id = tx.last_insert_rowid();

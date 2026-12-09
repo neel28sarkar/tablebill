@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import { app, go, toast, fail, isOwner, loadSettings } from '../lib/app.svelte';
   import { applyAppearance } from '../lib/theme';
-  import { bpLabel, toBp, dateTime } from '../lib/format';
+  import { bpLabel, toBp, dateTime, gstinProblem } from '../lib/format';
   import { readQrFromFile, qrSvg } from '../lib/qr';
   import { printReceipt } from '../lib/print';
   import Icon from '../components/Icon.svelte';
@@ -318,7 +318,7 @@
         <div class="grid2">
           <label class="lbl"><span>Phone</span><input class="field" bind:value={s.business.phone} /></label>
           <label class="lbl"><span>Email</span><input class="field" type="email" bind:value={s.business.email} /></label>
-          <label class="lbl"><span>GSTIN (optional — only if GST-registered)</span><input class="field mono" maxlength="15" bind:value={s.business.gstin} /></label>
+          <label class="lbl"><span>GSTIN (optional — only if GST-registered)</span><input class="field mono" maxlength="15" bind:value={s.business.gstin} oninput={() => (s.business.gstin = s.business.gstin.toUpperCase())} />{#if gstinProblem(s.business.gstin)}<span class="hint" style="color:var(--danger)">{gstinProblem(s.business.gstin)}</span>{/if}</label>
           <label class="lbl"><span>FSSAI licence number</span><input class="field mono" maxlength="14" bind:value={s.business.fssai} /></label>
         </div>
         <label class="lbl"><span>Message at the bottom of the bill</span><textarea class="field" rows="2" bind:value={s.business.footer} placeholder="Thank you! Visit again"></textarea></label>
@@ -365,7 +365,12 @@
             <div></div>
           </div>
           <Switch bind:checked={s.features.prices_include_gst} label="Menu prices already include GST" />
-          {#if !s.business.gstin}<p class="small" style="color:var(--warn)">Add your GSTIN under Restaurant first — GST can't be charged without it.</p>{/if}
+          <label class="lbl" style="max-width:320px"><span>Your GSTIN</span>
+            <input class="field mono" maxlength="15" bind:value={s.business.gstin} oninput={() => (s.business.gstin = s.business.gstin.toUpperCase())} placeholder="e.g. 27AAPFU0939F1ZV" />
+            {#if !s.business.gstin}<span class="hint" style="color:var(--warn)">Needed to charge GST. It is printed on every GST bill, as the law requires.</span>
+            {:else if gstinProblem(s.business.gstin)}<span class="hint" style="color:var(--danger)">{gstinProblem(s.business.gstin)}</span>
+            {:else}<span class="hint" style="color:var(--ok)">✓ Printed on every GST bill (TAX INVOICE).</span>{/if}
+          </label>
         {/if}
       </div>
       <div class="section-title">Service charge</div>

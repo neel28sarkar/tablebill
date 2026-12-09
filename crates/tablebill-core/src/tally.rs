@@ -508,6 +508,7 @@ mod tests {
         let gross = taxable + tax;
         let total = crate::money::round_to_rupee(gross);
         Bill {
+            gstin: String::new(),
             id,
             number: format!("26-27/{id:04}"),
             revision: 0,
@@ -586,6 +587,7 @@ mod tests {
             bill(3, (10_000, 0, 0, 500), BillStatus::Unpaid, "cash"),
         ];
         let cn = CreditNote {
+            gstin: String::new(),
             id: 7,
             number: "CN/26-27/0001".into(),
             bill_id: 1,

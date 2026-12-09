@@ -207,6 +207,7 @@ fn map_bill(r: &Row) -> rusqlite::Result<Bill> {
     Ok(Bill {
         id: r.get("id")?,
         number: r.get("number")?,
+        gstin: r.get("gstin")?,
         revision: r.get("revision")?,
         root_id: r.get("root_id")?,
         superseded_by: r.get("superseded_by")?,
@@ -1810,8 +1811,8 @@ impl Store {
         tx.execute(
             "INSERT INTO bills (number, series, seq, order_id, table_name, guests, created_at, created_by, lines,
                 subtotal, discount, discount_label, service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp,
-                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount, order_kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount, order_kind, gstin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 number,
                 series,
@@ -1838,6 +1839,11 @@ impl Store {
                 clean(&opts.customer_phone, 20),
                 t.item_discount,
                 order.kind,
+                if charges.gst_rate_bp.unwrap_or(0) > 0 {
+                    s.business.gstin.trim().to_uppercase()
+                } else {
+                    String::new()
+                },
             ],
         )?;
         let bill_id = tx.last_insert_rowid();
