@@ -31,3 +31,14 @@ Turn on *Kitchen tickets* in *Settings → Bill, tax & discounts*. By default ki
 - In direct (USB / network) mode, printers can only print English letters. Item names in Hindi, Bengali or other scripts print as `?`. Use English names, or use *Print dialog* mode, which prints any language. Image-mode printing for Indian scripts is on the roadmap.
 - `₹` prints as `Rs` in direct mode, because most printers don't have the rupee sign.
 - A cash drawer connected to the printer is not opened yet (planned).
+
+## Bluetooth and USB-serial printers
+
+Most low-cost 58 mm / 80 mm thermal printers with Bluetooth use **Bluetooth Classic (SPP)**: once paired with the computer they appear as a serial port —
+`COMx` on Windows ("Standard Serial over Bluetooth link"), `/dev/cu.<name>` on macOS, `/dev/rfcomm0` on Linux (`rfcomm bind`).
+Some USB printers also appear as a serial port (`COMx`, `/dev/ttyUSB0`, `/dev/ttyACM0`) instead of a printer.
+
+Choose **Bluetooth** in Settings → Printing, press **Refresh** and pick the port. TableBill writes the ESC/POS bytes straight to the port
+(in 512-byte pieces, so small Bluetooth buffers don't overflow). **Speed** matters only for USB-serial (usually 9600 or 115200).
+
+Not supported: printers that only speak **Bluetooth Low Energy** through their own phone app — computers can't reach them as a printer. Use their USB port instead.

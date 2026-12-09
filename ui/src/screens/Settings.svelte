@@ -8,6 +8,7 @@
   import Icon from '../components/Icon.svelte';
   import Switch from '../components/Switch.svelte';
   import Dialog from '../components/Dialog.svelte';
+  import FolderPicker from '../components/FolderPicker.svelte';
 
   let { tab }: { tab: string } = $props();
 
@@ -118,11 +119,23 @@
 
   // ---------- printing ----------
   let printers = $state<string[]>([]);
+  let serialPorts = $state<{ port: string; label: string; kind: string }[]>([]);
+  let serialLoading = $state(false);
+  async function loadSerial() {
+    serialLoading = true;
+    try {
+      serialPorts = await api.get('/printers/serial');
+    } catch {
+    } finally {
+      serialLoading = false;
+    }
+  }
   let paperCustom = $state(![58, 80].includes(app.settings.printing.paper_width_mm));
   async function loadPrinters() {
     try {
       printers = await api.get('/printers');
     } catch {}
+    loadSerial();
   }
   async function testPrint(target: any) {
     try {
@@ -134,6 +147,9 @@
       fail(e);
     }
   }
+
+  // ---------- folders ----------
+  let picking = $state<'' | 'backup' | 'export'>('');
 
   // ---------- people ----------
   let users = $state<any[]>([]);
@@ -343,14 +359,21 @@
       <div class="card pad">
         <div class="grid3">
           <label class="lbl"><span>How many</span><input class="field" type="number" min="1" max="200" bind:value={bulk.count} /></label>
-          <label class="lbl"><span>Chairs each</span><input class="field" type="number" min="1" max="100" bind:value={bulk.seats} /></label>
+          <div class="lbl"><span>Chairs each</span>
+            <div class="row" style="gap:6px">
+              <div class="seg">
+                {#each [2, 4, 6, 8] as n}<button class:on={bulk.seats === n} onclick={() => (bulk.seats = n)}>{n}</button>{/each}
+              </div>
+              <input class="field" type="number" min="1" max="100" style="width:72px" bind:value={bulk.seats} aria-label="Other number of chairs" />
+            </div>
+          </div>
           <label class="lbl"><span>Area (optional)</span><input class="field" bind:value={bulk.section} placeholder="e.g. Terrace" /></label>
         </div>
         <div class="row" style="margin-top:12px">
           <label class="lbl" style="width:140px"><span>Name starts with</span><input class="field" bind:value={bulk.prefix} maxlength="6" /></label>
           <span class="spacer"></span>
           <button class="btn" onclick={() => (tableEdit = { id: 0, name: '', seats: 4, section: '', sort: tables.length + 1, active: true })}>Add one…</button>
-          <button class="btn primary" onclick={addBulk}><Icon name="plus" />Add {bulk.count}</button>
+          <button class="btn primary" onclick={addBulk}><Icon name="plus" />Add {bulk.count} × {bulk.seats}-chair</button>
         </div>
       </div>
     {:else if current === 'bill'}
@@ -482,7 +505,8 @@
           <div class="card pad stack">
             <div class="seg">
               <button class:on={s.printing[key].kind === 'dialog'} onclick={() => (s.printing[key].kind = 'dialog')}>Print dialog</button>
-              <button class:on={s.printing[key].kind === 'system'} onclick={() => (s.printing[key].kind = 'system')}>USB / installed</button>
+              <button class:on={s.printing[key].kind === 'system'} onclick={() => (s.printing[key].kind = 'system')}>USB (installed)</button>
+              <button class:on={s.printing[key].kind === 'serial'} onclick={() => ((s.printing[key].kind = 'serial'), loadSerial())}>Bluetooth</button>
               <button class:on={s.printing[key].kind === 'network'} onclick={() => (s.printing[key].kind = 'network')}>Network (LAN / Wi-Fi)</button>
             </div>
             {#if s.printing[key].kind === 'dialog'}
@@ -495,6 +519,28 @@
                 </select>
                 <span class="hint">Install the printer's driver first (as for any printer). TableBill then prints straight to it — fast, no dialog, and cuts the paper.</span>
               </label>
+            {:else if s.printing[key].kind === 'serial'}
+              <ol class="steps small">
+                <li>Switch the printer on and <b>pair</b> it in this computer's Bluetooth settings (the PIN is usually <b>0000</b> or <b>1234</b>).</li>
+                <li>Press <b>Refresh</b> and pick it below, then <b>Print a test page</b>.</li>
+              </ol>
+              <div class="row" style="gap:8px;align-items:flex-end">
+                <label class="lbl grow"><span>Printer</span>
+                  <select class="field" bind:value={s.printing[key].name}>
+                    <option value="">{serialPorts.length ? 'Choose…' : 'No Bluetooth or USB-serial printer found'}</option>
+                    {#each serialPorts as p}<option value={p.port}>{p.label}</option>{/each}
+                    {#if s.printing[key].name && !serialPorts.some((p) => p.port === s.printing[key].name)}<option value={s.printing[key].name}>{s.printing[key].name} (not connected now)</option>{/if}
+                  </select>
+                </label>
+                <button class="btn" disabled={serialLoading} onclick={loadSerial}><Icon name="refresh" />Refresh</button>
+              </div>
+              <label class="lbl" style="max-width:260px"><span>Speed (USB-serial printers only)</span>
+                <select class="field" bind:value={s.printing[key].baud}>
+                  {#each [9600, 19200, 38400, 57600, 115200] as b}<option value={b}>{b}</option>{/each}
+                </select>
+                <span class="hint">Bluetooth ignores this. A USB printer that shows up as a COM/serial port is usually 9600 or 115200 — try the other if the test page prints rubbish.</span>
+              </label>
+              <p class="hint">Also for USB printers that appear as a serial or COM port instead of a printer. Some newer printers work only with their own phone app ("Bluetooth LE") — those can't be reached by computers; choose a printer with "Bluetooth SPP / Classic" or connect it by USB.</p>
             {:else}
               <label class="lbl"><span>Printer address</span><input class="field mono" bind:value={s.printing[key].name} placeholder="192.168.1.50" />
                 <span class="hint">Print the printer's self-test page (hold FEED while switching on) to find its IP address.</span></label>
@@ -699,11 +745,24 @@
       <div class="card pad stack">
         <Switch bind:checked={s.backup.daily} label="Back up automatically every day" hint="Backups are encrypted. Copy them to a pen drive or cloud folder now and then." />
         <div class="grid2">
-          <label class="lbl"><span>Backup folder</span><input class="field mono small" bind:value={s.backup.folder} placeholder={backups?.folder || 'Documents/TableBill/Backups'} /></label>
+          <div class="lbl"><span>Backups are saved in</span>
+            <div class="row" style="gap:6px">
+              <input class="field mono small grow" bind:value={s.backup.folder} placeholder={backups?.folder || 'Documents/TableBill/Backups'} readonly={app.local} />
+              {#if app.local}<button class="btn" onclick={() => (picking = 'backup')}><Icon name="folder" />Choose folder…</button>{/if}
+            </div>
+            <span class="hint">{s.backup.folder ? '' : 'Standard place: Documents › TableBill › Backups. '}A OneDrive, Google Drive or iCloud folder keeps a copy safe even if this computer breaks.</span>
+          </div>
           <label class="lbl"><span>Keep the last</span><input class="field" type="number" min="3" max="365" bind:value={s.backup.keep} /></label>
         </div>
+        <div class="lbl"><span>PDFs, reports and Tally files are saved in</span>
+          <div class="row" style="gap:6px">
+            <input class="field mono small grow" bind:value={s.export_dir} placeholder="Documents/TableBill" readonly={app.local} />
+            {#if app.local}<button class="btn" onclick={() => (picking = 'export')}><Icon name="folder" />Choose folder…</button>{/if}
+            {#if s.export_dir}<button class="btn ghost" onclick={() => (s.export_dir = '')}>Use standard</button>{/if}
+          </div>
+        </div>
         <div class="row wrap">
-          <button class="btn" onclick={backupNow}><Icon name="backup" />Back up now</button>
+          <button class="btn" onclick={backupNow} disabled={dirty} title={dirty ? 'Press Save first' : ''}><Icon name="backup" />Back up now</button>
           {#if app.local}<button class="btn" onclick={() => api.post('/system/reveal', { folder: 'backups' })}><Icon name="folder" />Open folder</button>{/if}
         </div>
         {#if backups?.backups?.length}
@@ -797,6 +856,20 @@
       <button class="btn primary" disabled={!tableEdit.name} onclick={saveTable}>Save</button>
     {/snippet}
   </Dialog>
+{/if}
+
+{#if picking}
+  <FolderPicker
+    title={picking === 'backup' ? 'Where should backups be saved?' : 'Where should PDFs and reports be saved?'}
+    start={picking === 'backup' ? s.backup.folder : s.export_dir}
+    onclose={() => (picking = '')}
+    onpick={(p) => {
+      if (picking === 'backup') s.backup.folder = p;
+      else s.export_dir = p;
+      picking = '';
+      toast('Folder chosen. Press Save to keep it.', 'info');
+    }}
+  />
 {/if}
 
 {#if userEdit}

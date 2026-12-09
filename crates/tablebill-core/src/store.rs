@@ -250,6 +250,20 @@ fn map_bill(r: &Row) -> rusqlite::Result<Bill> {
 const BILL_SELECT: &str =
     "SELECT b.*, u.name AS created_by_name FROM bills b LEFT JOIN users u ON u.id = b.created_by";
 
+/// Can TableBill create this folder and write a file in it?
+pub fn check_folder_writable(dir: &std::path::Path) -> std::io::Result<()> {
+    if !dir.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a full folder path",
+        ));
+    }
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(".tablebill-write-check");
+    std::fs::write(&probe, b"ok")?;
+    std::fs::remove_file(&probe)
+}
+
 fn clean_name(s: &str, what: &str, max: usize) -> Result<String> {
     let s = s.trim();
     if s.is_empty() {
@@ -714,6 +728,21 @@ impl Store {
             s.email.password = old.email.password.clone();
         }
         s.business.gstin = s.business.gstin.trim().to_uppercase();
+        // A folder the owner picked must exist (or be creatable) and accept files.
+        for (dir, what) in [(&s.backup.folder, "backup"), (&s.export_dir, "save")] {
+            let changed = if what == "backup" {
+                *dir != old.backup.folder
+            } else {
+                *dir != old.export_dir
+            };
+            if changed && !dir.trim().is_empty() {
+                check_folder_writable(std::path::Path::new(dir.trim())).map_err(|e| {
+                    Error::invalid(format!(
+                        "TableBill can't use that {what} folder ({e}). Choose another one"
+                    ))
+                })?;
+            }
+        }
         self.write_settings(&s)?;
         Self::audit(&self.db(), a, "settings.update", "Settings saved")?;
         self.emit("settings.updated", json!({}));

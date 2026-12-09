@@ -21,8 +21,16 @@
   let recoveryKey = $state('');
   let saved = $state(false);
   // step 3
-  let tables = $state(10);
-  let seats = $state(4);
+  // How many tables of each size (chairs per table).
+  let sizes = $state<{ seats: number; count: number }[]>([
+    { seats: 2, count: 2 },
+    { seats: 4, count: 6 },
+    { seats: 6, count: 2 },
+    { seats: 8, count: 0 },
+  ]);
+  const totalTables = $derived(sizes.reduce((n, x) => n + (Number(x.count) || 0), 0));
+  // How the place serves: tables and takeaway, takeaway only (no tables), or tables only.
+  let serve = $state<'both' | 'takeaway' | 'tables'>('both');
   let paper = $state(80);
   let vpa = $state('');
   let gst = $state(false);
@@ -90,8 +98,15 @@
       s.features.gst_rate_bp = toBp(gstRate) ?? 500;
       s.business.gstin = gstin.trim();
       s.business.country = 'India';
+      s.features.dine_in_enabled = serve !== 'takeaway';
+      s.features.takeaway_enabled = serve !== 'tables';
       await api.put('/settings', s);
-      if (tables > 0) await api.post('/tables/bulk', { count: tables, seats, prefix: 'T' });
+      if (serve !== 'takeaway') {
+        for (const x of sizes) {
+          const n = Math.min(200, Math.max(0, Math.floor(Number(x.count) || 0)));
+          if (n > 0) await api.post('/tables/bulk', { count: n, seats: x.seats, prefix: 'T' });
+        }
+      }
       ondone(token);
     } catch (e) {
       fail(e);
@@ -140,10 +155,29 @@
       <div class="stack">
         <h2>Quick setup</h2>
         <p class="muted">You can change all of this later in Settings.</p>
-        <div class="grid2">
-          <label class="lbl"><span>How many tables?</span><input class="field" type="number" min="0" max="200" bind:value={tables} /></label>
-          <label class="lbl"><span>Chairs per table</span><input class="field" type="number" min="1" max="50" bind:value={seats} /></label>
+        <div class="lbl">
+          <span>How do you serve?</span>
+          <div class="seg">
+            <button class:on={serve === 'both'} onclick={() => (serve = 'both')}>Tables and takeaway</button>
+            <button class:on={serve === 'takeaway'} onclick={() => (serve = 'takeaway')}>Takeaway only</button>
+            <button class:on={serve === 'tables'} onclick={() => (serve = 'tables')}>Tables only</button>
+          </div>
+          {#if serve === 'takeaway'}<span class="hint">No tables or chairs: each order gets a token number for the day (Takeaway #12).</span>{/if}
         </div>
+        {#if serve !== 'takeaway'}
+        <div class="lbl">
+          <span>Your tables <span class="faint">· {totalTables} in all</span></span>
+          <div class="sizes">
+            {#each sizes as x}
+              <label class="size">
+                <span class="chairs">{x.seats} chairs</span>
+                <input class="field num" type="number" min="0" max="200" bind:value={x.count} aria-label={`Tables with ${x.seats} chairs`} />
+              </label>
+            {/each}
+          </div>
+          <span class="hint">How many tables of each size. Other sizes, names and areas (AC hall, Terrace) can be set later in Settings → Tables.</span>
+        </div>
+        {/if}
         <div class="lbl">
           <span>Thermal paper width</span>
           <div class="seg">
@@ -214,5 +248,24 @@
     letter-spacing: 0.04em;
     text-align: center;
     user-select: all;
+  }
+  .sizes {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .size {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .size .chairs {
+    font-size: 13px;
+    color: var(--text-2);
+  }
+  @media (max-width: 480px) {
+    .sizes {
+      grid-template-columns: repeat(2, 1fr);
+    }
   }
 </style>

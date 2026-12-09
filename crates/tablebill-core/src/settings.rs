@@ -200,20 +200,27 @@ pub enum PrinterKind {
     Network,
     /// Use the browser / OS print dialog (works everywhere, one extra click).
     Dialog,
+    /// A Bluetooth printer paired with the computer, or a USB printer that
+    /// shows up as a serial (COM) port. Raw ESC/POS to the port.
+    Serial,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrinterTarget {
     pub kind: PrinterKind,
-    /// OS printer name (System) or "192.168.1.50:9100" (Network).
+    /// OS printer name (System), "192.168.1.50:9100" (Network), or the
+    /// port (Serial): "COM5" on Windows, "/dev/cu.Printer" on Mac, "/dev/rfcomm0" on Linux.
     pub name: String,
+    /// Serial speed. Bluetooth ignores it; USB-serial printers are usually 9600 or 115200.
+    pub baud: u32,
 }
 impl Default for PrinterTarget {
     fn default() -> Self {
         Self {
             kind: PrinterKind::Dialog,
             name: String::new(),
+            baud: 9600,
         }
     }
 }

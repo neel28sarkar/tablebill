@@ -31,6 +31,7 @@ local-ip-address = "0.6"
 open = "5"
 rand = "0.8"
 hex = "0.4"
+dirs = "6"
 # Encrypted (HTTPS) connections for waiter phones — fully offline, own certificate.
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

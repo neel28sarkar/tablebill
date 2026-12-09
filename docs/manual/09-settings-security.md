@@ -14,9 +14,11 @@ Settings → **People & PINs**. **Owners** can change settings and the menu, can
 ![Backup](img/24-backup.jpg)
 
 1. **Daily backup** — on by default. Backups are encrypted.
-2. **Back up now** and **Open folder** — copy backups to a pen drive or a cloud folder now and then.
-3. **Restore** — replaces all data with a backup. A backup of the current data is made first.
-4. **Recovery key** — enter your PIN to see it again.
+2. **Backups are saved in** — press **Choose folder…** to pick where backups go: Documents, a pen drive, or a **OneDrive / Google Drive / iCloud** folder, so a copy survives even if the computer breaks. Backups are encrypted, so a cloud copy is safe. Press **Save**.
+3. **PDFs, reports and Tally files are saved in** — the same, for files TableBill saves.
+4. **Back up now** and **Open folder**.
+5. **Restore** — replaces all data with a backup. A backup of the current data is made first.
+6. **Recovery key** — enter your PIN to see it again.
 
 ## Moving to a new computer
 

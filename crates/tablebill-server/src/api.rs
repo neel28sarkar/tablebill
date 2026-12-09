@@ -124,6 +124,7 @@ pub fn router(state: Shared) -> Router {
         .route("/upi/parse", post(upi_parse))
         .route("/printers", get(printers))
         .route("/printers/test", post(printer_test))
+        .route("/printers/serial", get(serial_printers))
         // tables & menu
         .route("/tables", get(list_tables).post(save_table))
         .route("/tables/bulk", post(bulk_tables))
@@ -200,6 +201,7 @@ pub fn router(state: Shared) -> Router {
         // this computer only
         .route("/system/open", post(system_open))
         .route("/system/reveal", post(system_reveal))
+        .route("/system/folders", get(list_folders).post(create_folder))
         .nest("/v1", ext::router());
 
     Router::new()
@@ -1910,4 +1912,196 @@ async fn reset_pin(
             Err(e)
         }
     }
+}
+
+/// Bluetooth (paired) and USB-serial printers on this computer.
+async fn serial_printers(_u: User) -> R<Vec<tablebill_core::print::SerialPrinter>> {
+    Ok(Json(
+        run(|| Ok(tablebill_core::print::list_serial_ports())).await?,
+    ))
+}
+
+// ---------------------------------------------------------------- folder picker
+
+#[derive(Serialize)]
+struct Place {
+    label: String,
+    path: String,
+}
+#[derive(Serialize)]
+struct FolderList {
+    /// Folder being shown ("" = the list of places).
+    path: String,
+    parent: Option<String>,
+    folders: Vec<Place>,
+    places: Vec<Place>,
+}
+#[derive(Deserialize)]
+struct FolderQ {
+    #[serde(default)]
+    path: String,
+}
+
+fn places() -> Vec<Place> {
+    let mut out = Vec::new();
+    let mut add = |label: &str, p: Option<std::path::PathBuf>| {
+        if let Some(p) = p.filter(|p| p.is_dir()) {
+            let path = p.to_string_lossy().to_string();
+            if !out.iter().any(|x: &Place| x.path == path) {
+                out.push(Place {
+                    label: label.to_string(),
+                    path,
+                });
+            }
+        }
+    };
+    add("Documents", dirs::document_dir());
+    add("Desktop", dirs::desktop_dir());
+    add("Downloads", dirs::download_dir());
+    add("Home", dirs::home_dir());
+    if let Some(home) = dirs::home_dir() {
+        // Cloud folders: OneDrive, Google Drive, Dropbox, iCloud.
+        let mut cloud: Vec<std::path::PathBuf> = Vec::new();
+        for base in [home.join("Library/CloudStorage"), home.clone()] {
+            if let Ok(rd) = std::fs::read_dir(&base) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    let l = n.to_ascii_lowercase();
+                    if (l.starts_with("onedrive")
+                        || l.starts_with("googledrive")
+                        || l.starts_with("google drive")
+                        || l == "dropbox")
+                        && e.path().is_dir()
+                    {
+                        cloud.push(e.path());
+                    }
+                }
+            }
+        }
+        cloud.sort();
+        for c in cloud {
+            let n = c
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            add(
+                &n.replace("GoogleDrive-", "Google Drive - ")
+                    .replace("OneDrive-", "OneDrive - "),
+                Some(c),
+            );
+        }
+        add(
+            "iCloud Drive",
+            Some(home.join("Library/Mobile Documents/com~apple~CloudDocs")),
+        );
+    }
+    // Pen drives and other disks.
+    #[cfg(windows)]
+    for letter in b'C'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        add(
+            &format!("Drive {}:", letter as char),
+            Some(std::path::PathBuf::from(root)),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(rd) = std::fs::read_dir("/Volumes") {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n != "Macintosh HD" {
+                add(&n, Some(e.path()));
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for base in ["/media", "/run/media", "/mnt"] {
+        if let Ok(rd) = std::fs::read_dir(base) {
+            for e in rd.flatten() {
+                let p = e.path();
+                // /media/<user>/<disk>
+                if let Ok(inner) = std::fs::read_dir(&p) {
+                    for d in inner.flatten().filter(|d| d.path().is_dir()) {
+                        add(&d.file_name().to_string_lossy(), Some(d.path()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Folders on this computer, for choosing where backups and files go.
+/// Main computer and owner only.
+async fn list_folders(u: User, Query(q): Query<FolderQ>) -> R<FolderList> {
+    if !u.local || !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let path = q.path.trim().to_string();
+    let out = run(move || {
+        let places = places();
+        if path.is_empty() {
+            return Ok(FolderList {
+                path,
+                parent: None,
+                folders: Vec::new(),
+                places,
+            });
+        }
+        let dir = std::path::PathBuf::from(&path);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(Error::invalid("That folder doesn't exist"));
+        }
+        let mut folders: Vec<Place> = std::fs::read_dir(&dir)
+            .map_err(|e| Error::invalid(format!("Can't open that folder: {e}")))?
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                (!n.starts_with('.') && !n.starts_with('$')).then(|| Place {
+                    label: n,
+                    path: e.path().to_string_lossy().to_string(),
+                })
+            })
+            .collect();
+        folders.sort_by_key(|p| p.label.to_lowercase());
+        folders.truncate(500);
+        let parent = dir.parent().map(|p| p.to_string_lossy().to_string());
+        Ok(FolderList {
+            path,
+            parent,
+            folders,
+            places,
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct NewFolderReq {
+    path: String,
+    name: String,
+}
+async fn create_folder(u: User, Json(b): Json<NewFolderReq>) -> R<Value> {
+    if !u.local || !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let name = b.name.trim().to_string();
+    if name.is_empty()
+        || name.len() > 80
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.starts_with('.')
+    {
+        return Err(ApiError(Error::invalid(
+            "Use a simple folder name, without / \\ : * ? \" < > |",
+        )));
+    }
+    let dir = std::path::PathBuf::from(b.path.trim()).join(&name);
+    let p = dir.clone();
+    run(move || {
+        std::fs::create_dir_all(&p)
+            .map_err(|e| Error::invalid(format!("Couldn't make the folder: {e}")))
+    })
+    .await?;
+    Ok(Json(json!({ "path": dir.to_string_lossy() })))
 }

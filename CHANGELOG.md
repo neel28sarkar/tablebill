@@ -5,6 +5,10 @@
 - **Encrypted Wi-Fi:** phones and tablets connect over HTTPS (TLS 1.2/1.3) with a certificate TableBill makes for the restaurant. It works offline and is locked to local addresses. A one-minute set-up page covers Android and iPhone/iPad.
 - **Phone approval:** each phone asks once with a 4-digit code, and the owner approves it at the counter. It can be removed at any time and stops working at once.
 - **Kitchen screen:** live KOTs on a kitchen tablet with a chime, a waiting timer, ADD/CANCEL marks and a **Ready** button that tells the waiter. There is a new **Kitchen** role that sees only this screen, and KOT printing can be switched off.
+- **Takeaway-only cafés:** choose "Takeaway only" during set-up — no tables, every order gets a token number.
+- **Table sizes:** set-up adds 2-, 4-, 6- and 8-chair tables in one go; quick size buttons when adding tables later.
+- **Bluetooth printers:** print to Bluetooth thermal printers (and USB printers that appear as a serial/COM port) — pair, pick from the list, print. No driver needed.
+- **Choose where backups go:** pick any folder (pen drive, OneDrive, Google Drive, iCloud) with a folder picker; the same for saved PDFs and reports. TableBill checks it can write there before saving.
 - **GSTIN on GST bills:** every GST bill and credit note keeps the GSTIN it was issued with, for good (reprints never change it); GSTINs are checked for typing mistakes; the GSTIN box sits right in the GST settings.
 - **Print preview:** bills, reprints and reports show on screen exactly as they will print before printing; nothing is saved until you press Print. Can be switched off in Settings → Printing.
 - **Forgot your PIN?** The owner can set a new PIN on the main computer using the recovery key.

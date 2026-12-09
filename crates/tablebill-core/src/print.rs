@@ -4,6 +4,9 @@
 //! * **System** printers (USB, Bluetooth or shared, installed in the OS):
 //!   raw job through the Windows print spooler, or CUPS (`lp -o raw`) on
 //!   macOS and Linux. No vendor app is needed.
+//! * **Serial**: Bluetooth printers paired with the computer (they appear as
+//!   a serial port: COM5 on Windows, /dev/cu.<name> on Mac, /dev/rfcomm0 on
+//!   Linux) and USB printers that appear as a serial/COM port.
 //! * **Dialog**: handled by the UI (browser / OS print dialog), not here.
 
 use std::io::Write;
@@ -44,8 +47,95 @@ pub fn send(target: &PrinterTarget, bytes: &[u8], job_name: &str) -> Result<()> 
                 unix::send_raw(&target.name, bytes, job_name)
             }
         }
+        PrinterKind::Serial => send_serial(&target.name, target.baud, bytes),
         PrinterKind::Dialog => Err(Error::Printer("This printer uses the print dialog".into())),
     }
+}
+
+/// A Bluetooth or USB-serial port a printer may be on.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SerialPrinter {
+    /// What to save in the settings ("COM5", "/dev/cu.MPT-II").
+    pub port: String,
+    /// Friendly label for the list ("MPT-II (Bluetooth)").
+    pub label: String,
+    /// "bluetooth" | "usb" | "other"
+    pub kind: &'static str,
+}
+
+/// Bluetooth (paired) and USB-serial ports on this computer.
+pub fn list_serial_ports() -> Vec<SerialPrinter> {
+    let mut out: Vec<SerialPrinter> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let name = p.port_name;
+            let short = name.rsplit('/').next().unwrap_or(&name).to_string();
+            // Mac lists each port twice (tty.* and cu.*); cu.* is the one to send to.
+            if cfg!(target_os = "macos") && !short.starts_with("cu.") {
+                return None;
+            }
+            let low = short.to_ascii_lowercase();
+            if low.contains("debug-console")
+                || low.contains("bluetooth-incoming")
+                || low.contains("wlan-debug")
+            {
+                return None;
+            }
+            let (kind, detail) = match &p.port_type {
+                serialport::SerialPortType::BluetoothPort => ("bluetooth", "Bluetooth".to_string()),
+                serialport::SerialPortType::UsbPort(u) => (
+                    "usb",
+                    match (&u.manufacturer, &u.product) {
+                        (_, Some(prod)) => format!("USB · {prod}"),
+                        (Some(m), None) => format!("USB · {m}"),
+                        _ => "USB".to_string(),
+                    },
+                ),
+                _ if low.starts_with("rfcomm") => ("bluetooth", "Bluetooth".to_string()),
+                // Old built-in serial ports (ttyS0…) are never a receipt printer.
+                _ if low.starts_with("ttys") && !cfg!(target_os = "macos") => return None,
+                // Mac: a paired Bluetooth printer shows up as cu.<name> with no type.
+                _ if cfg!(target_os = "macos") => ("bluetooth", "Bluetooth or USB".to_string()),
+                _ => ("other", "Serial port".to_string()),
+            };
+            let shown = short.trim_start_matches("cu.").to_string();
+            Some(SerialPrinter {
+                label: format!("{shown} ({detail})"),
+                port: name,
+                kind,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.kind.cmp(b.kind).then(a.label.cmp(&b.label)));
+    out.dedup_by(|a, b| a.port == b.port);
+    out
+}
+
+fn send_serial(port: &str, baud: u32, bytes: &[u8]) -> Result<()> {
+    let port = port.trim();
+    if port.is_empty() {
+        return Err(Error::Printer(
+            "No Bluetooth/USB printer chosen. Pair it with this computer, then pick it in Settings → Printing".into(),
+        ));
+    }
+    let baud = if baud == 0 { 9600 } else { baud };
+    let mut p = serialport::new(port, baud)
+        .timeout(Duration::from_secs(10))
+        .open()
+        .map_err(|e| {
+            Error::Printer(format!(
+                "Could not open the printer on {port} ({e}). Is it switched on, paired with this computer, and not printing for another app?"
+            ))
+        })?;
+    // Bluetooth printers have small buffers: send in pieces so long bills don't get cut.
+    for chunk in bytes.chunks(512) {
+        p.write_all(chunk)
+            .map_err(|e| Error::Printer(format!("Printing stopped: {e}")))?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.flush()?;
+    Ok(())
 }
 
 fn send_network(addr: &str, bytes: &[u8]) -> Result<()> {
