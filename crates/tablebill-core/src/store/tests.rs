@@ -385,7 +385,11 @@ fn discounts_on_bill() {
     assert!(fits(&narrow, 32), "fits 58 mm");
     assert!(fits(&w, 48), "fits 80 mm");
     assert!(w.contains("Billing by TableBill"));
-    std::fs::write(std::env::temp_dir().join("tb_bill.pdf"), s.bill_pdf(bill.id).unwrap().1).unwrap();
+    std::fs::write(
+        std::env::temp_dir().join("tb_bill.pdf"),
+        s.bill_pdf(bill.id).unwrap().1,
+    )
+    .unwrap();
     let rep = s
         .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
         .unwrap();
