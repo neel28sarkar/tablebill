@@ -71,6 +71,10 @@
         <span id="dl-label">Download TableBill</span><small id="dl-sub">Finding the right file for your computer…</small>
       </a>
       <div class="under" id="under">Free for everyone · No account · No ads · Open source (Apache 2.0)</div>
+      <div class="note" id="oldwin" hidden>
+        <b id="oldwin-title">This PC has Windows 7 or 8.</b> The TableBill app needs 64-bit Windows 10 or 11, so the button above gives you the
+        <b>web app</b> instead — the same TableBill, running in your browser. <a href="#windows7">How to start it</a>.
+      </div>
     </div>
     <div class="shots">
       <img class="big" src="shot-counter.jpg" alt="TableBill on the counter computer: tables and orders">
@@ -96,7 +100,7 @@
     <button data-os="phone">Phones &amp; tablets</button>
   </div>
 
-  <div class="panel steps" data-panel="windows" hidden>
+  <div class="panel steps" data-panel="windows">
     <ol>
       <li>Click <b>Download for Windows</b> above (<span class="k">TableBill_…_x64-setup.exe</span>).</li>
       <li>Open the downloaded file.</li>
@@ -105,6 +109,14 @@
       <li>TableBill opens. Follow the 3 set-up steps and <b>save your recovery key</b>.</li>
     </ol>
     <p class="muted">Windows laptop with an ARM chip (Snapdragon, Surface Pro X)? Use the <b>ARM</b> installer (<span class="k">…_arm64-setup.exe</span>) from the list below — the page picks it by itself in Chrome and Edge.</p>
+    <h3 id="windows7">Windows 7, Windows 8, or 32-bit Windows</h3>
+    <p>The TableBill app needs 64-bit Windows 10 or 11. On older or 32-bit Windows, use the <b>web app</b> — it is the same TableBill, in your browser:</p>
+    <ol>
+      <li>Install <b>Google Chrome</b> (version 109 is the last one for Windows 7 and 8) or <b>Firefox</b>, if the PC doesn't have one. Internet Explorer cannot run TableBill.</li>
+      <li>Download the web app below (<span class="k">TableBill_…_web-app.zip</span>), right-click it → <b>Extract All…</b> → <b>Extract</b>.</li>
+      <li>In the new folder, double-click <b>Start TableBill (web)</b>. It picks the program for Windows 7/8 (64-bit or 32-bit) by itself.</li>
+      <li>Keep the black window open while you work. If the page opens in Internet Explorer, copy the address into Chrome or Firefox.</li>
+    </ol>
   </div>
 
   <div class="panel steps" data-panel="mac" hidden>
@@ -172,11 +184,23 @@
   var os = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document) ? 'phone'
          : /Windows/.test(ua) ? 'windows' : /Mac/.test(ua) ? 'mac' : /Linux|X11|CrOS/.test(ua) ? 'linux' : 'windows';
   var arm = /aarch64|arm64/i.test(ua);
+  // Windows 7/8/8.1 ("Windows NT 6.x"), or 32-bit Windows (no Win64/WOW64):
+  // the app needs 64-bit Windows 10+, so offer the web app instead.
+  var oldWin = os === 'windows' && /Windows NT 6\./.test(ua);
+  var win32 = os === 'windows' && !/Win64|WOW64|x64|ARM64|aarch64/i.test(ua);
   // Chrome / Edge on Windows can say whether the PC has an ARM chip.
   var archKnown = Promise.resolve();
   if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
-    archKnown = navigator.userAgentData.getHighEntropyValues(['architecture'])
-      .then(function (v) { if (v.architecture === 'arm') arm = true; })
+    archKnown = navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platformVersion'])
+      .then(function (v) {
+        if (v.architecture === 'arm') arm = true;
+        if (os === 'windows') {
+          // Windows 10 reports 1.0.0 to 10.x, Windows 11 13+, Windows 7/8 0.x.
+          if (v.platformVersion && /^0\./.test(v.platformVersion)) oldWin = true;
+          if (v.bitness === '32') win32 = true;
+          else if (v.bitness === '64') win32 = false;
+        }
+      })
       .catch(function () {});
   }
 
@@ -203,7 +227,7 @@
     [/aarch64\.rpm$/, 'Linux ARM — Fedora'],
     [/_amd64\.AppImage$/, 'Linux — any distribution (AppImage)'],
     [/_aarch64\.AppImage$/, 'Linux ARM — any distribution (AppImage)'],
-    [/_web-app\.zip$/, 'Web app, no install — one download for Windows, Mac and Linux'],
+    [/_web-app\.zip$/, 'Web app, no install — Windows (7 and newer, 32 or 64-bit), Mac, Linux'],
     [/User-Guide\.pdf$/, 'User Guide (PDF)'],
     [/Cheat-Sheet\.pdf$/, 'Counter cheat sheet (PDF)'],
     [/Waiter-Card\.pdf$/, 'Waiter card (PDF)'],
@@ -230,7 +254,12 @@
         ' · <a href="' + rel.html_url + '">what’s new</a>';
 
       var pick;
-      if (os === 'windows') {
+      if (os === 'windows' && (oldWin || win32)) {
+        pick = find(a, /_web-app\.zip$/);
+        setButton(pick, 'Download the web app for this PC', pick ? (oldWin ? 'Windows 7 and 8' : '32-bit Windows') + ' · ' + size(pick.size) : 'See all downloads');
+        document.getElementById('oldwin-title').textContent = oldWin ? 'This PC has Windows 7 or 8.' : 'This PC has 32-bit Windows.';
+        document.getElementById('oldwin').hidden = false;
+      } else if (os === 'windows') {
         pick = arm ? find(a, /_arm64-setup\.exe$/) : find(a, /_x64-setup\.exe$/);
         setButton(pick, arm ? 'Download for Windows on ARM' : 'Download for Windows', pick ? pick.name + ' · ' + size(pick.size) : 'See all downloads');
       } else if (os === 'mac') {

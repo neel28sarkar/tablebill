@@ -5,6 +5,7 @@ TableBill is billing software for restaurants and cafés. It runs on your own co
 ## What you need
 
 - A computer with **Windows 10 or 11**, **macOS 10.15 or newer**, or a recent **Linux** (Ubuntu 22.04+, Linux Mint 21+). An old PC with 4 GB RAM is enough.
+- **Windows 7, Windows 8 or 32-bit Windows?** Use the **web app** instead of the installer (see "No installation" below). It needs **Google Chrome** (109 is the last version for Windows 7/8) or **Firefox**; Internet Explorer cannot run TableBill.
 - A thermal receipt printer, 58 mm or 80 mm (optional — you can also print to any printer, or not print at all).
 - Your shop's **UPI QR** picture (optional — for the payment QR on bills).
 

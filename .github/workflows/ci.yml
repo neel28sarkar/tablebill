@@ -56,3 +56,25 @@ jobs:
         if: runner.os == 'Windows'
       - name: Tests (core and server)
         run: cargo test -p tablebill-core -p tablebill-server
+
+  # The web app's Windows 7/8 programs (64-bit and 32-bit). Rust's normal
+  # Windows target needs Windows 10, so these use the Windows 7 targets with
+  # the standard library built for them. The tests run on the result.
+  windows7:
+    name: Windows 7/8 build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-win7-windows-msvc, i686-win7-windows-msvc]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: ilammy/setup-nasm@v1
+      - name: Tests (core and server) on the Windows 7 target
+        run: cargo test -p tablebill-core -p tablebill-server --target ${{ matrix.target }} -Z build-std

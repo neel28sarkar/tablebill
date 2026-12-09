@@ -6,7 +6,8 @@
 #                 Linux x64 + ARM64 (.deb, .rpm, .AppImage)
 #   Web app:      ONE zip for every computer — launchers for Windows (.bat),
 #                 Mac (.command) and Linux (.sh), each running a native program
-#                 (Windows x64/ARM64, Mac universal, Linux x64/ARM64)
+#                 (Windows x64/ARM64, Mac universal, Linux x64/ARM64, and
+#                 Windows 7/8 64-bit and 32-bit — the installers need Windows 10+)
 #   Guides:       User Guide, Counter Cheat Sheet, Waiter Card (PDF)
 #   Checksums:    SHA256SUMS.txt for every file
 #
@@ -152,6 +153,11 @@ jobs:
         include:
           - { name: Windows x64, os: windows-latest, dir: windows-x64, exe: tablebill-server.exe }
           - { name: Windows ARM64, os: windows-11-arm, dir: windows-arm64, exe: tablebill-server.exe }
+          # Windows 7 and 8 (and 32-bit Windows 10): Rust's normal Windows
+          # programs need Windows 10, so these use Rust's Windows 7 targets
+          # (built with the standard library compiled for them).
+          - { name: Windows 7/8 64-bit, os: windows-latest, dir: windows7-x64, exe: tablebill-server.exe, win7: x86_64-win7-windows-msvc }
+          - { name: Windows 7/8 32-bit, os: windows-latest, dir: windows7-x86, exe: tablebill-server.exe, win7: i686-win7-windows-msvc }
           - { name: Mac universal, os: macos-latest, dir: macos, exe: tablebill-server }
           - { name: Linux x64, os: ubuntu-22.04, dir: linux-x64, exe: tablebill-server }
           - { name: Linux ARM64, os: ubuntu-22.04-arm, dir: linux-arm64, exe: tablebill-server }
@@ -164,8 +170,13 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.win7 }}
         with:
           targets: ${{ matrix.dir == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: dtolnay/rust-toolchain@nightly
+        if: ${{ matrix.win7 }}
+        with:
+          components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:
           key: server-${{ matrix.dir }}
@@ -187,6 +198,9 @@ jobs:
               target/aarch64-apple-darwin/release/tablebill-server target/x86_64-apple-darwin/release/tablebill-server
             codesign --force --sign - out/macos/tablebill-server
             lipo -info out/macos/tablebill-server
+          elif [ -n "${{ matrix.win7 }}" ]; then
+            cargo build --release -p tablebill-server --target ${{ matrix.win7 }} -Z build-std=std,panic_unwind
+            cp "target/${{ matrix.win7 }}/release/${{ matrix.exe }}" "out/${{ matrix.dir }}/"
           else
             cargo build --release -p tablebill-server
             cp "target/release/${{ matrix.exe }}" "out/${{ matrix.dir }}/"
@@ -220,7 +234,7 @@ jobs:
           D="TableBill-web-app"
           mkdir -p "$D/bin" "$D/Guides"
           cp -r programs/* "$D/bin/"
-          for d in windows-x64 windows-arm64 macos linux-x64 linux-arm64; do
+          for d in windows-x64 windows-arm64 windows7-x64 windows7-x86 macos linux-x64 linux-arm64; do
             test -d "$D/bin/$d" || { echo "::error::Missing the $d program"; exit 1; }
           done
           chmod +x "$D"/bin/*/tablebill-server* || true

@@ -46,11 +46,12 @@ Works offline. Your data stays on your computer, encrypted.</p>
 | | Works on |
 |---|---|
 | **Windows** | Windows 10 and 11 · Intel/AMD (x64) and ARM |
+| **Windows 7, 8 and 32-bit Windows** | The **web app** (no install), in Chrome 109+ or Firefox 115+ · 64-bit and 32-bit |
 | **macOS** | macOS 10.15 Catalina or newer · one universal app for Intel and Apple Silicon |
 | **Linux** | Ubuntu 22.04+, Linux Mint 21+, Debian 12+, Fedora · x64 and ARM (Raspberry Pi 4/5) |
 | **Phones / tablets** | Android (Chrome) and iPhone / iPad (Safari), waiter mode and kitchen screen |
 
-The installer is small (around 10–15 MB) and uses the computer's own web engine, so a 10–15-year-old PC with 4 GB RAM runs it comfortably. *The limit is the operating system, not the hardware.* Computers stuck on Windows 7/8 can't run modern apps safely; install Windows 10 or a free Linux such as Linux Mint on them.
+The installer is small (around 10–15 MB) and uses the computer's own web engine, so a 10–15-year-old PC with 4 GB RAM runs it comfortably. *The limit is the operating system, not the hardware.* The installed app needs 64-bit Windows 10 or 11 (Microsoft's WebView2 is not available for Windows 7/8). On Windows 7, 8 or 32-bit Windows, use the web app: the download page offers it by itself, the launcher picks the program made for that Windows, and the Windows installer explains this if it is opened there. Windows 7 and 8 no longer get security updates, so where you can, move such a PC to Windows 10 or a free Linux such as Linux Mint.
 
 ## Download
 

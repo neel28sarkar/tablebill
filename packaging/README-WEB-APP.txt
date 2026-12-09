@@ -26,8 +26,16 @@ The first time
 Which computers
 ---------------
   The folder has a native program for each: Windows (Intel/AMD and ARM),
-  Mac (Intel and Apple chips) and Linux (x64 and ARM). The launcher picks the
-  right one by itself — nothing runs in emulation.
+  Windows 7/8 and 32-bit Windows, Mac (Intel and Apple chips) and Linux
+  (x64 and ARM). The launcher picks the right one by itself — nothing runs
+  in emulation.
+
+Windows 7 and 8
+---------------
+  The web app works on Windows 7 and 8 (64-bit and 32-bit). Open it in
+  Google Chrome (version 109 is the last for Windows 7/8) or Firefox.
+  Internet Explorer cannot run TableBill: if the page opens there, copy the
+  address into Chrome or Firefox.
 
 Help
 ----
