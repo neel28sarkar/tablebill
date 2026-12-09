@@ -919,6 +919,10 @@ html[data-os='mac'] .toast {
 .receipt .c {
   text-align: center;
 }
+.receipt .small {
+  font-size: 0.75em;
+  line-height: 1.35;
+}
 .receipt .qr {
   display: flex;
   justify-content: center;

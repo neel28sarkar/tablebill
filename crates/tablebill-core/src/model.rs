@@ -58,6 +58,16 @@ pub struct Category {
     pub name: String,
     pub sort: i64,
     pub active: bool,
+    /// Extras offered on every item in this category (e.g. "Extra cheese" on all pizzas).
+    #[serde(default)]
+    pub addons: Vec<Addon>,
+}
+
+/// An extra a customer can add to an item, e.g. "Extra cheese" ₹40.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Addon {
+    pub name: String,
+    pub price: Paise,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -79,6 +89,9 @@ pub struct MenuItem {
     pub portions: Vec<Portion>,
     pub active: bool,
     pub sort: i64,
+    /// Extras for this item only (the category's extras are offered too).
+    #[serde(default)]
+    pub addons: Vec<Addon>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,24 +108,61 @@ pub struct OrderLine {
     /// Discount on this line (% or ₹ on qty × rate).
     #[serde(default)]
     pub discount: Discount,
+    /// How many of `qty` are already on a split bill.
+    #[serde(default)]
+    pub billed_qty: i64,
+    /// Extras chosen with this item. `unit_price` already includes them.
+    #[serde(default)]
+    pub addons: Vec<Addon>,
 }
 impl OrderLine {
-    /// qty × rate, before discount.
+    /// Still to be billed.
+    pub fn open_qty(&self) -> i64 {
+        (self.qty - self.billed_qty).max(0)
+    }
+    /// open qty × rate, before discount.
     pub fn gross(&self) -> Paise {
-        self.unit_price * self.qty
+        self.unit_price * self.open_qty()
+    }
+    /// Discount on `k` more units, after the units already billed. A ₹
+    /// discount is shared out across all units of the line, so the split
+    /// bills add up to exactly the discount given.
+    pub fn discount_for(&self, k: i64) -> Paise {
+        match self.discount {
+            Discount::Amount(v) if self.qty > 0 => {
+                v * (self.billed_qty + k) / self.qty - v * self.billed_qty / self.qty
+            }
+            Discount::Amount(_) => 0,
+            d => d.on(self.unit_price * k),
+        }
     }
     pub fn discount_amount(&self) -> Paise {
-        self.discount.on(self.gross())
+        self.discount_for(self.open_qty())
     }
-    /// After the line discount.
+    /// After the line discount (open quantity only).
     pub fn amount(&self) -> Paise {
         self.gross() - self.discount_amount()
     }
+    /// "Pizza + Extra cheese, Olives" — the name as billed (no portion).
+    pub fn billed_name(&self) -> String {
+        if self.addons.is_empty() {
+            self.item_name.clone()
+        } else {
+            let a: Vec<&str> = self.addons.iter().map(|a| a.name.as_str()).collect();
+            format!("{} + {}", self.item_name, a.join(", "))
+        }
+    }
     pub fn display_name(&self) -> String {
-        if self.portion.is_empty() {
+        let base = if self.portion.is_empty() {
             self.item_name.clone()
         } else {
             format!("{} ({})", self.item_name, self.portion)
+        };
+        if self.addons.is_empty() {
+            base
+        } else {
+            let a: Vec<&str> = self.addons.iter().map(|a| a.name.as_str()).collect();
+            format!("{base} + {}", a.join(", "))
         }
     }
 }
@@ -133,7 +183,26 @@ pub struct Order {
     pub opened_by: Option<String>,
     pub kot_count: i64,
     pub lines: Vec<OrderLine>,
+    /// Still to be billed (after item discounts).
     pub subtotal: Paise,
+    /// "" for the restaurant's own orders, or the online platform ("Swiggy").
+    #[serde(default)]
+    pub source: String,
+    /// The platform's order number.
+    #[serde(default)]
+    pub source_ref: String,
+    /// Bills already made from this order (split bills).
+    #[serde(default)]
+    pub bills: Vec<BillRef>,
+}
+
+/// A bill made from an order that is still open (split bill).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillRef {
+    pub id: i64,
+    pub number: String,
+    pub total: Paise,
+    pub status: BillStatus,
 }
 
 /// What the floor plan shows for each table.
@@ -149,6 +218,15 @@ pub struct TableStatus {
     pub pending_kot: i64,
     /// A takeaway order (the "table" is a hidden slot named "Takeaway #n").
     pub takeaway: bool,
+    /// Online platform, for online orders.
+    #[serde(default)]
+    pub source: String,
+    /// Part of the order is already billed (split bill).
+    #[serde(default)]
+    pub part_billed: bool,
+    /// The next booking for this table (soon, or guests not seated yet).
+    #[serde(default)]
+    pub booking: Option<Reservation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -165,6 +243,9 @@ pub struct BillLine {
     /// Set when the discount was given as a percentage.
     #[serde(default)]
     pub discount_bp: Option<BasisPoints>,
+    /// Extras chosen with the item (their price is in `unit_price`).
+    #[serde(default)]
+    pub addons: Vec<Addon>,
 }
 impl BillLine {
     pub fn gross(&self) -> Paise {
@@ -260,6 +341,27 @@ pub struct Bill {
     pub print_count: i64,
     pub customer_name: Option<String>,
     pub customer_phone: Option<String>,
+    /// How the bill was paid. One part normally; several for a split payment.
+    #[serde(default)]
+    pub payments: Vec<PaymentPart>,
+    /// Online platform ("Swiggy"), or empty.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub source_ref: String,
+    /// 0 = the whole order; 1, 2… = split bill number for this order.
+    #[serde(default)]
+    pub split_part: i64,
+}
+
+/// One payment towards a bill (a split payment has several).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PaymentPart {
+    /// cash, upi, card, online or other.
+    pub mode: String,
+    pub amount: Paise,
+    #[serde(default)]
+    pub reference: String,
 }
 
 /// A credit note: money given back (fully or partly) against a paid bill,
@@ -301,6 +403,10 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("bills:read", "Read bills and download bill PDFs"),
     ("payments:write", "Mark bills as paid (payment gateways)"),
     ("reports:read", "Read sales reports"),
+    (
+        "orders:write",
+        "Add online orders (Swiggy, Zomato… connectors)",
+    ),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -365,6 +471,116 @@ pub struct SalesReport {
     pub credit_note_total: Paise,
     /// Net sales minus credit notes.
     pub net_after_credit_notes: Paise,
+    #[serde(default)]
+    pub dine_in_bills: i64,
+    #[serde(default)]
+    pub dine_in_total: Paise,
+    /// Online orders (Swiggy, Zomato…), one row per platform.
+    #[serde(default)]
+    pub by_source: Vec<SourceTotal>,
+    /// Sales hour by hour (only hours with bills).
+    #[serde(default)]
+    pub by_hour: Vec<HourTotal>,
+    /// Bills paid in more than one way.
+    #[serde(default)]
+    pub split_payments: i64,
+    /// First and last bill numbers in the period.
+    #[serde(default)]
+    pub first_bill: String,
+    #[serde(default)]
+    pub last_bill: String,
+    /// Extras sold.
+    #[serde(default)]
+    pub addons: Vec<ItemTotal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SourceTotal {
+    pub source: String,
+    pub bills: i64,
+    pub amount: Paise,
+    /// Platform commission, from the % set in Settings (an estimate).
+    pub commission: Paise,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HourTotal {
+    /// 0–23, local time.
+    pub hour: u32,
+    pub bills: i64,
+    pub amount: Paise,
+}
+
+/// Money put into or taken out of the cash drawer during the day.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashMove {
+    pub id: i64,
+    pub day: String,
+    /// "in" or "out".
+    pub kind: String,
+    pub amount: Paise,
+    pub reason: String,
+    pub at: String,
+    pub by: Option<String>,
+}
+
+/// Everything about one business day: sales and the cash drawer.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DaySummary {
+    /// YYYY-MM-DD.
+    pub day: String,
+    pub from: String,
+    pub to: String,
+    pub sales: SalesReport,
+    /// Orders still open (not billed) right now.
+    pub open_orders: i64,
+    pub open_amount: Paise,
+    pub opening_cash: Paise,
+    pub cash_sales: Paise,
+    pub cash_refunds: Paise,
+    pub cash_in: Paise,
+    pub cash_out: Paise,
+    /// opening + cash sales + money in − money out − cash refunds.
+    pub expected_cash: Paise,
+    pub moves: Vec<CashMove>,
+    pub opened_at: Option<String>,
+    pub opened_by: Option<String>,
+    pub closed: Option<DayClosed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DayClosed {
+    pub at: String,
+    pub by: Option<String>,
+    pub counted_cash: Paise,
+    pub expected_cash: Paise,
+    /// counted − expected (negative = short).
+    pub difference: Paise,
+    pub note: String,
+    /// Net sales when the day was closed.
+    pub total: Paise,
+    pub bills: i64,
+}
+
+/// A table booking.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reservation {
+    pub id: i64,
+    pub name: String,
+    pub phone: String,
+    pub guests: i64,
+    /// Local date and time, "YYYY-MM-DDTHH:MM".
+    pub at: String,
+    pub table_id: Option<i64>,
+    #[serde(default)]
+    pub table_name: Option<String>,
+    pub note: String,
+    /// booked, seated, cancelled or no_show.
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

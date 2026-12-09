@@ -268,6 +268,79 @@ const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER credit_notes_gstin_locked BEFORE UPDATE OF gstin ON credit_notes
     BEGIN SELECT RAISE(ABORT, 'The GSTIN on an issued credit note cannot be changed'); END;
     "#,
+    // v3 — split bills and payments, extras, online orders, day closing,
+    // table bookings.
+    r#"
+    -- Split bill: how much of each line is already on a bill.
+    ALTER TABLE order_lines ADD COLUMN billed_qty INTEGER NOT NULL DEFAULT 0;
+    -- Extras chosen with the item, JSON [{name, price}]. The price is in unit_price.
+    ALTER TABLE order_lines ADD COLUMN addons TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE menu_items ADD COLUMN addons TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE categories ADD COLUMN addons TEXT NOT NULL DEFAULT '[]';
+
+    -- Online orders: platform name and its order number.
+    ALTER TABLE orders ADD COLUMN source TEXT NOT NULL DEFAULT '';
+    ALTER TABLE orders ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE bills ADD COLUMN source TEXT NOT NULL DEFAULT '';
+    ALTER TABLE bills ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';
+
+    -- Split bill number within the order (0 = whole order).
+    ALTER TABLE bills ADD COLUMN split_part INTEGER NOT NULL DEFAULT 0;
+    -- Split payment: JSON [{mode, amount, reference}]. Older paid bills have
+    -- '[]' and are read from payment_mode.
+    ALTER TABLE bills ADD COLUMN payments TEXT NOT NULL DEFAULT '[]';
+    CREATE TRIGGER bills_payments_locked BEFORE UPDATE OF payments ON bills
+    WHEN OLD.status <> 'unpaid'
+    BEGIN SELECT RAISE(ABORT, 'The payment on this bill is already recorded'); END;
+    CREATE TRIGGER bills_source_locked BEFORE UPDATE OF source, source_ref, split_part ON bills
+    BEGIN SELECT RAISE(ABORT, 'A printed bill cannot be changed'); END;
+    CREATE INDEX bills_order ON bills(order_id);
+
+    -- Day closing.
+    CREATE TABLE cash_days (
+        day TEXT PRIMARY KEY,
+        opening INTEGER NOT NULL DEFAULT 0 CHECK (opening >= 0),
+        opened_at TEXT,
+        opened_by INTEGER REFERENCES users(id),
+        closed_at TEXT,
+        closed_by INTEGER REFERENCES users(id),
+        counted INTEGER,
+        expected INTEGER,
+        note TEXT NOT NULL DEFAULT '',
+        total INTEGER,
+        bills INTEGER
+    );
+    CREATE TABLE cash_moves (
+        id INTEGER PRIMARY KEY,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('in','out')),
+        amount INTEGER NOT NULL CHECK (amount > 0),
+        reason TEXT NOT NULL,
+        at TEXT NOT NULL,
+        by INTEGER REFERENCES users(id)
+    );
+    CREATE INDEX cash_moves_day ON cash_moves(day);
+    CREATE TRIGGER cash_moves_no_change BEFORE UPDATE ON cash_moves
+    BEGIN SELECT RAISE(ABORT, 'Cash entries cannot be changed. Add another entry to correct one.'); END;
+    CREATE TRIGGER cash_moves_no_delete BEFORE DELETE ON cash_moves
+    BEGIN SELECT RAISE(ABORT, 'Cash entries cannot be deleted. Add another entry to correct one.'); END;
+
+    -- Table bookings.
+    CREATE TABLE reservations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        guests INTEGER NOT NULL CHECK (guests BETWEEN 1 AND 500),
+        at TEXT NOT NULL,
+        table_id INTEGER REFERENCES dining_tables(id),
+        note TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked','seated','cancelled','no_show')),
+        order_id INTEGER REFERENCES orders(id),
+        created_at TEXT NOT NULL,
+        created_by INTEGER REFERENCES users(id)
+    );
+    CREATE INDEX reservations_at ON reservations(at);
+    "#,
 ];
 
 fn apply_key(conn: &Connection, key_hex: &str) -> Result<()> {

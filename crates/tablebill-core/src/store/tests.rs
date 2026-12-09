@@ -61,9 +61,9 @@ fn full_service_flow() {
     st.printing.bill_printer.kind = PrinterKind::Dialog;
     s.save_settings(&a, st).unwrap();
 
-    s.add_item(&a, t.id, pbm.id, "Full", 1, "").unwrap();
-    s.add_item(&a, t.id, chai.id, "", 2, "").unwrap();
-    let order = s.add_item(&a, t.id, chai.id, "", 1, "").unwrap();
+    s.add_item(&a, t.id, pbm.id, "Full", 1, "", &[]).unwrap();
+    s.add_item(&a, t.id, chai.id, "", 2, "", &[]).unwrap();
+    let order = s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
     assert_eq!(order.lines.len(), 2);
     assert_eq!(order.subtotal, 24_000 + 6_000);
 
@@ -279,6 +279,7 @@ fn plain_text(r: &Receipt) -> String {
             crate::receipt::Rendered::Line { text, .. } => text,
             crate::receipt::Rendered::Qr(_) => "[ QR ]".into(),
             crate::receipt::Rendered::Blank => String::new(),
+            crate::receipt::Rendered::Small(t) => t,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -301,8 +302,8 @@ fn discounts_on_bill() {
     st.upi.vpa = "demo@tablebill".into();
     s.save_settings(&a, st).unwrap();
 
-    let order = s.add_item(&a, t.id, pbm.id, "Full", 2, "").unwrap();
-    let order = s.add_item(&a, t.id, chai.id, "", 3, "").unwrap_or(order);
+    let order = s.add_item(&a, t.id, pbm.id, "Full", 2, "", &[]).unwrap();
+    let order = s.add_item(&a, t.id, chai.id, "", 3, "", &[]).unwrap_or(order);
     let pbm_line = order
         .lines
         .iter()
@@ -366,11 +367,17 @@ fn discounts_on_bill() {
     let narrow = plain_text(&s.bill_receipt(bill.id, false).unwrap());
     println!("---- 58 mm ----\n{narrow}\n");
     assert!(narrow.contains("Disc 10%: -48.00"));
-    assert!(
-        narrow.lines().all(|l| l.chars().count() <= 32),
-        "fits 58 mm"
-    );
-    assert!(w.lines().all(|l| l.chars().count() <= 48), "fits 80 mm");
+    // Small print (the "Billing by TableBill" line) uses the smaller font,
+    // which fits a third more characters.
+    let fits = |t: &str, cols: usize| {
+        t.lines().all(|l| {
+            let small = l.contains("TableBill") || l.contains("github.io");
+            l.chars().count() <= if small { crate::receipt::small_columns(cols) } else { cols }
+        })
+    };
+    assert!(fits(&narrow, 32), "fits 58 mm");
+    assert!(fits(&w, 48), "fits 80 mm");
+    assert!(w.contains("Billing by TableBill"));
     std::fs::write("/tmp/tb_bill.pdf", s.bill_pdf(bill.id).unwrap().1).unwrap();
     let rep = s
         .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
@@ -388,8 +395,8 @@ fn revise_keeps_every_copy() {
     st.business.gstin = "19ABCDE1234F1ZX".into();
     st.features.service_charge_enabled = true;
     s.save_settings(&a, st).unwrap();
-    s.add_item(&a, t.id, pbm.id, "Full", 1, "").unwrap();
-    let order = s.add_item(&a, t.id, chai.id, "", 3, "").unwrap();
+    s.add_item(&a, t.id, pbm.id, "Full", 1, "", &[]).unwrap();
+    let order = s.add_item(&a, t.id, chai.id, "", 3, "", &[]).unwrap();
     let b0 = s
         .create_bill(
             &a,
@@ -526,7 +533,7 @@ fn practice_data() {
     let menu = p.menu(false).unwrap();
     let t = p.tables(false).unwrap()[0].clone();
     let o = p
-        .add_item(&pa, t.id, menu[0].id, &menu[0].portions[0].name, 1, "")
+        .add_item(&pa, t.id, menu[0].id, &menu[0].portions[0].name, 1, "", &[])
         .unwrap();
     let b = p.create_bill(&pa, o.id, &BillOptions::default()).unwrap();
     let text = format!("{:?}", p.bill_receipt(b.id, false).unwrap().blocks);
@@ -551,7 +558,7 @@ fn gstin_is_optional() {
         .to_string()
         .contains("GSTIN"));
     // …but everything else works without one, and the bill is a plain BILL.
-    let o = s.add_item(&a, t.id, chai.id, "", 2, "").unwrap();
+    let o = s.add_item(&a, t.id, chai.id, "", 2, "", &[]).unwrap();
     let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
     assert_eq!(b.cgst + b.sgst, 0);
     let text = format!("{:?}", s.bill_receipt(b.id, false).unwrap().blocks);
@@ -576,7 +583,7 @@ fn takeaway_orders() {
     assert_ne!(o1.table_id, o2.table_id);
     // Takeaway slots are not tables.
     assert_eq!(s.tables(true).unwrap().len(), 3);
-    let o1 = s.add_item(&a, o1.table_id, chai.id, "", 2, "").unwrap();
+    let o1 = s.add_item(&a, o1.table_id, chai.id, "", 2, "", &[]).unwrap();
     let floor = s.floor().unwrap();
     assert_eq!(floor.iter().filter(|f| f.takeaway).count(), 2);
 
@@ -592,7 +599,7 @@ fn takeaway_orders() {
     assert_eq!(o3.table_id, o1.table_id);
     assert_eq!(o3.token, Some(3));
     // Guests decide to sit: move takeaway to a table → dine-in.
-    s.add_item(&a, o2.table_id, chai.id, "", 1, "").unwrap();
+    s.add_item(&a, o2.table_id, chai.id, "", 1, "", &[]).unwrap();
     let moved = s.move_order(&a, o2.id, t.id).unwrap();
     assert_eq!(moved.kind, "dine_in");
     assert_eq!(moved.table_name, t.name);
@@ -614,7 +621,7 @@ fn kitchen_screen_and_devices() {
     assert_eq!(k.role, Role::Kitchen);
 
     let o = s
-        .add_item(&a, t.id, pbm.id, "Full", 2, "less spicy")
+        .add_item(&a, t.id, pbm.id, "Full", 2, "less spicy", &[])
         .unwrap();
     s.send_kot(&a, o.id).unwrap().unwrap();
     let board = s.kitchen_board().unwrap();
@@ -624,10 +631,10 @@ fn kitchen_screen_and_devices() {
     assert_eq!(board[0].lines[0].qty, 2);
     assert_eq!(board[0].lines[0].note, "less spicy");
     // An addition comes as KOT 2; a takeaway shows its number.
-    s.add_item(&a, t.id, chai.id, "", 1, "").unwrap();
+    s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
     s.send_kot(&a, o.id).unwrap().unwrap();
     let tk = s.new_takeaway(&a).unwrap();
-    let tk = s.add_item(&a, tk.table_id, chai.id, "", 3, "").unwrap();
+    let tk = s.add_item(&a, tk.table_id, chai.id, "", 3, "", &[]).unwrap();
     s.send_kot(&a, tk.id).unwrap().unwrap();
     let board = s.kitchen_board().unwrap();
     assert_eq!(board.len(), 3);
@@ -706,7 +713,7 @@ fn bill_preview_saves_nothing() {
     let (_d, s) = store();
     let a = owner(&s);
     let (t, _pbm, chai) = seed(&s, &a);
-    let o = s.add_item(&a, t.id, chai.id, "", 3, "").unwrap();
+    let o = s.add_item(&a, t.id, chai.id, "", 3, "", &[]).unwrap();
     let r = s
         .bill_preview_receipt(&a, o.id, &BillOptions::default())
         .unwrap();
@@ -727,4 +734,391 @@ fn bill_preview_saves_nothing() {
     assert!(s
         .bill_preview_receipt(&a, o.id, &BillOptions::default())
         .is_err());
+}
+
+// ---------------- v0.3: bill numbers, split bill and payment, merge,
+// extras, online orders, day closing, bookings ----------------
+
+fn table_n(s: &Store, n: usize) -> DiningTable {
+    s.tables(false).unwrap().remove(n)
+}
+
+#[test]
+fn bill_numbers_by_month() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, _pbm, chai) = seed(&s, &a);
+    let month = chrono::Local::now().format("%Y%m").to_string();
+    s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
+    let o = s.open_order_for_table(t.id).unwrap().unwrap();
+    let b1 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b1.number, format!("{month}/0001"));
+    s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
+    let o = s.open_order_for_table(t.id).unwrap().unwrap();
+    let b2 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b2.number, format!("{month}/0002"));
+
+    // A prefix that would make numbers longer than GST's 16 characters is refused.
+    let mut st = s.settings();
+    st.numbering.prefix = "CAFE1/".into();
+    st.numbering.digits = 5;
+    assert!(s.save_settings(&a, st.clone()).is_err());
+    st.numbering.digits = 3;
+    s.save_settings(&a, st).unwrap();
+    s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
+    let o = s.open_order_for_table(t.id).unwrap().unwrap();
+    let b3 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b3.number, format!("CAFE1/{month}/003"));
+    assert!(b3.number.len() <= 16);
+
+    // Financial-year and running styles still work.
+    let mut st = s.settings();
+    st.numbering.prefix.clear();
+    st.numbering.digits = 4;
+    st.numbering.style = crate::settings::NumberStyle::FinancialYear;
+    s.save_settings(&a, st).unwrap();
+    s.add_item(&a, t.id, chai.id, "", 1, "", &[]).unwrap();
+    let o = s.open_order_for_table(t.id).unwrap().unwrap();
+    let b4 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(
+        b4.number,
+        format!("{}/0001", financial_year(chrono::Local::now().date_naive()))
+    );
+}
+
+#[test]
+fn split_bill_by_items() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, pbm, chai) = seed(&s, &a);
+    s.add_item(&a, t.id, pbm.id, "Full", 2, "", &[]).unwrap();
+    let o = s.add_item(&a, t.id, chai.id, "", 4, "", &[]).unwrap();
+    let pbm_line = o.lines.iter().find(|l| l.item_name.starts_with("Paneer")).unwrap().id;
+    let chai_line = o.lines.iter().find(|l| l.item_name == "Masala Chai").unwrap().id;
+    // ₹40 off the 4 chais, shared across both bills.
+    s.set_line_discount(&a, chai_line, Discount::Amount(4_000)).unwrap();
+
+    let first = BillOptions {
+        items: Some(vec![
+            SplitItem { line_id: pbm_line, qty: 1 },
+            SplitItem { line_id: chai_line, qty: 1 },
+        ]),
+        ..Default::default()
+    };
+    let preview = s.preview_bill(o.id, &first).unwrap();
+    let b1 = s.create_bill(&a, o.id, &first).unwrap();
+    assert_eq!(b1.total, preview.total);
+    assert_eq!(b1.split_part, 1);
+    assert_eq!(b1.subtotal, 24_000 + 2_000);
+    assert_eq!(b1.item_discount, 1_000);
+    // The table is still open with what is left.
+    let o = s.order(o.id).unwrap();
+    assert_eq!(o.status, "open");
+    assert_eq!(o.bills.len(), 1);
+    assert_eq!(o.subtotal, 24_000 + 3 * 2_000 - 3_000);
+    let fl = s.floor().unwrap();
+    let tile = fl.iter().find(|x| x.table.id == t.id).unwrap();
+    assert!(tile.part_billed);
+    assert_eq!(tile.items, 4);
+    // Can't reduce below what's billed, nor bill more than is left.
+    assert!(s.set_line_qty(&a, pbm_line, 0).is_err());
+    let too_many = BillOptions {
+        items: Some(vec![SplitItem { line_id: pbm_line, qty: 2 }]),
+        ..Default::default()
+    };
+    assert!(s.create_bill(&a, o.id, &too_many).is_err());
+
+    // The rest: everything left, the table is freed.
+    let b2 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b2.split_part, 2);
+    assert_eq!(b2.item_discount, 3_000);
+    assert_eq!(b1.item_discount + b2.item_discount, 4_000);
+    assert_ne!(b1.number, b2.number);
+    assert_eq!(s.order(o.id).unwrap().status, "billed");
+    assert!(s.open_order_for_table(t.id).unwrap().is_none());
+    let text = plain_text(&s.bill_receipt(b2.id, false).unwrap());
+    assert!(text.contains("Split bill 2"), "{text}");
+}
+
+#[test]
+fn split_payment() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, pbm, _chai) = seed(&s, &a);
+    let o = s.add_item(&a, t.id, pbm.id, "Full", 5, "", &[]).unwrap();
+    let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b.total, 120_000);
+    let part = |mode: &str, amount: Paise| PaymentPart {
+        mode: mode.into(),
+        amount,
+        reference: String::new(),
+    };
+    // Must add up exactly.
+    let e = s
+        .pay_split(&a, b.id, vec![part("cash", 50_000), part("upi", 60_000)])
+        .unwrap_err();
+    assert!(e.to_string().contains("add up"), "{e}");
+    let paid = s
+        .pay_split(&a, b.id, vec![part("cash", 50_000), part("upi", 70_000)])
+        .unwrap();
+    assert_eq!(paid.payment_mode.as_deref(), Some("split"));
+    assert_eq!(paid.payments.len(), 2);
+    // Paid once only.
+    assert!(s.pay_split(&a, b.id, vec![part("card", 120_000)]).is_err());
+    let text = plain_text(&s.bill_receipt(b.id, false).unwrap());
+    assert!(text.contains("Cash") && text.contains("500.00") && text.contains("700.00"), "{text}");
+
+    let rep = s
+        .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
+        .unwrap();
+    assert_eq!(rep.split_payments, 1);
+    let cash = rep.by_mode.iter().find(|m| m.mode == "CASH").unwrap();
+    let upi = rep.by_mode.iter().find(|m| m.mode == "UPI").unwrap();
+    assert_eq!((cash.amount, upi.amount), (50_000, 70_000));
+
+    // Tally: one voucher with two paying ledgers that balances; daily mode splits it.
+    let mut cfg = s.settings().tally;
+    let x = crate::tally::build(&cfg, "Chai Point", std::slice::from_ref(&paid), &[]).unwrap();
+    assert!(x.xml.contains("Cash") && x.xml.contains("UPI Receipts"));
+    cfg.voucher_mode = "daily".into();
+    let x = crate::tally::build(&cfg, "Chai Point", &[paid], &[]).unwrap();
+    assert_eq!(x.bill_ids.len(), 1);
+    assert_eq!(x.vouchers, 2);
+}
+
+#[test]
+fn merge_tables() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t1, pbm, chai) = seed(&s, &a);
+    let t2 = table_n(&s, 1);
+    s.set_guests(&a, t1.id, Some(2)).unwrap();
+    s.add_item(&a, t1.id, pbm.id, "Half", 1, "", &[]).unwrap();
+    s.set_guests(&a, t2.id, Some(3)).unwrap();
+    let o2 = s.add_item(&a, t2.id, chai.id, "", 2, "", &[]).unwrap();
+    s.send_kot(&a, o2.id).unwrap();
+    let o1 = s.open_order_for_table(t1.id).unwrap().unwrap();
+    let merged = s.merge_orders(&a, o2.id, o1.id).unwrap();
+    assert_eq!(merged.lines.len(), 2);
+    assert_eq!(merged.guests, Some(5));
+    assert_eq!(merged.subtotal, 14_000 + 4_000);
+    // What the kitchen already had stays sent.
+    assert!(merged.lines.iter().any(|l| l.kot_qty == 2));
+    assert!(s.open_order_for_table(t2.id).unwrap().is_none());
+    assert!(s.merge_orders(&a, o1.id, o1.id).is_err());
+}
+
+#[test]
+fn extras_on_items() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, pbm, _chai) = seed(&s, &a);
+    let mut cat = s
+        .categories(false)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Mains")
+        .unwrap();
+    cat.addons = vec![Addon { name: "Extra butter".into(), price: 3_000 }];
+    s.save_category(&a, &cat).unwrap();
+    let mut item = pbm.clone();
+    item.addons = vec![Addon { name: "Extra paneer".into(), price: 6_000 }];
+    s.save_item(&a, &item).unwrap();
+    // Twice the same name is refused.
+    item.addons.push(Addon { name: "extra paneer".into(), price: 1 });
+    assert!(s.save_item(&a, &item).is_err());
+
+    let both = vec!["Extra paneer".to_string(), "Extra butter".to_string()];
+    s.add_item(&a, t.id, pbm.id, "Full", 1, "", &both).unwrap();
+    s.add_item(&a, t.id, pbm.id, "Full", 1, "", &both).unwrap();
+    let o = s.add_item(&a, t.id, pbm.id, "Full", 1, "", &[]).unwrap();
+    assert_eq!(o.lines.len(), 2, "same extras merge into one line");
+    let l = o.lines.iter().find(|l| !l.addons.is_empty()).unwrap();
+    assert_eq!(l.qty, 2);
+    assert_eq!(l.unit_price, 24_000 + 6_000 + 3_000);
+    assert_eq!(l.display_name(), "Paneer Butter Masala (Full) + Extra paneer, Extra butter");
+    assert!(s.add_item(&a, t.id, pbm.id, "Full", 1, "", &["Olives".into()]).is_err());
+
+    let k = s.send_kot(&a, o.id).unwrap().unwrap();
+    let kt = plain_text(&k);
+    assert!(kt.contains("Extra paneer"), "{kt}");
+    let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b.subtotal, 2 * 33_000 + 24_000);
+    let bt = plain_text(&s.bill_receipt(b.id, false).unwrap());
+    assert!(bt.contains("+ Extra paneer"), "{bt}");
+    let rep = s
+        .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
+        .unwrap();
+    let x = rep.addons.iter().find(|x| x.name == "Extra paneer").unwrap();
+    assert_eq!((x.qty, x.amount), (2, 12_000));
+}
+
+#[test]
+fn online_orders() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (_t, pbm, chai) = seed(&s, &a);
+    // Off by default.
+    assert!(s.new_online_order(&a, "Swiggy", "1234").is_err());
+    let mut st = s.settings();
+    st.features.online_orders = true;
+    st.features.online_platforms[0].commission_bp = 2_000;
+    s.save_settings(&a, st).unwrap();
+
+    let o = s.new_online_order(&a, "swiggy", "#1234").unwrap();
+    assert_eq!(o.table_name, "Swiggy #1234");
+    assert_eq!(o.source, "Swiggy");
+    assert!(s.new_online_order(&a, "Swiggy", "1234").is_err(), "no duplicates");
+    assert!(s.new_online_order(&a, "Uber Eats", "9").is_err(), "unknown platform");
+    s.add_item(&a, o.table_id, chai.id, "", 2, "", &[]).unwrap();
+    let fl = s.floor().unwrap();
+    assert!(fl.iter().any(|x| x.source == "Swiggy" && x.table.section == "Online"));
+    let b = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    assert_eq!(b.source, "Swiggy");
+    let b = s.mark_paid(&a, b.id, "online", Some("Swiggy #1234"), None, None).unwrap();
+    let text = plain_text(&s.bill_receipt(b.id, false).unwrap());
+    assert!(text.contains("PAID ONLINE - SWIGGY #1234"), "{text}");
+
+    // A connector sends a whole order: menu items by code / name, plus an unknown item.
+    let input: crate::store::online::OnlineOrderInput = serde_json::from_value(json!({
+        "platform": "Zomato",
+        "order_ref": "Z-77",
+        "items": [
+            { "item_id": pbm.id, "portion": "Half", "qty": 1 },
+            { "name": "masala chai", "qty": 1 },
+            { "name": "Gulab Jamun", "price": 6000, "qty": 2 }
+        ],
+        "bill_now": true
+    }))
+    .unwrap();
+    let r = s.import_online_order(&a, &input).unwrap();
+    let bill = r.bill.unwrap();
+    assert_eq!(bill.subtotal, 14_000 + 2_000 + 12_000);
+    assert_eq!(bill.status, BillStatus::Paid);
+    // A bad item stops the whole order before anything is saved.
+    let bad: crate::store::online::OnlineOrderInput = serde_json::from_value(json!({
+        "platform": "Zomato", "order_ref": "Z-78", "items": [{ "item_id": 99999, "qty": 1 }]
+    }))
+    .unwrap();
+    assert!(s.import_online_order(&a, &bad).is_err());
+    assert!(s.new_online_order(&a, "Zomato", "Z-78").is_ok());
+
+    let rep = s
+        .sales_report("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
+        .unwrap();
+    let sw = rep.by_source.iter().find(|x| x.source == "Swiggy").unwrap();
+    assert_eq!(sw.commission, crate::money::percent_of(sw.amount, 2_000));
+    assert_eq!(rep.by_source.len(), 2);
+    assert_eq!(rep.takeaway_bills, 0);
+}
+
+#[test]
+fn day_closing() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, pbm, chai) = seed(&s, &a);
+    let day = s.business_day();
+    s.set_opening_cash(&a, 100_000).unwrap();
+    let o = s.add_item(&a, t.id, pbm.id, "Full", 1, "", &[]).unwrap();
+    let b1 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    s.mark_paid(&a, b1.id, "cash", None, None, None).unwrap();
+    let o = s.add_item(&a, t.id, chai.id, "", 5, "", &[]).unwrap();
+    let b2 = s.create_bill(&a, o.id, &BillOptions::default()).unwrap();
+    s.pay_split(
+        &a,
+        b2.id,
+        vec![
+            PaymentPart { mode: "cash".into(), amount: 4_000, reference: String::new() },
+            PaymentPart { mode: "upi".into(), amount: 6_000, reference: String::new() },
+        ],
+    )
+    .unwrap();
+    s.cash_move(&a, "out", 15_000, "Milk").unwrap();
+    s.cash_move(&a, "in", 5_000, "Change from bank").unwrap();
+    assert!(s.cash_move(&a, "out", 100, "").is_err());
+    // One table still open.
+    s.add_item(&a, table_n(&s, 1).id, chai.id, "", 1, "", &[]).unwrap();
+
+    let d = s.day_summary(&day).unwrap();
+    assert_eq!(d.sales.bills, 2);
+    assert_eq!(d.sales.total, 24_000 + 10_000);
+    assert_eq!(d.cash_sales, 24_000 + 4_000);
+    assert_eq!(d.expected_cash, 100_000 + 28_000 + 5_000 - 15_000);
+    assert_eq!(d.open_orders, 1);
+    assert!(!d.sales.by_hour.is_empty());
+    assert_eq!(d.sales.first_bill, b1.number);
+    assert_eq!(d.sales.last_bill, b2.number);
+
+    // Staff can't close the day; the owner must count the cash.
+    let staff = Actor { user_id: None, name: "Ravi".into(), role: Role::Staff };
+    assert!(s.close_day(&staff, &day, Some(0), "").is_err());
+    assert!(s.close_day(&a, &day, None, "").is_err());
+    let closed = s.close_day(&a, &day, Some(117_000), "₹10 short").unwrap();
+    let c = closed.closed.clone().unwrap();
+    assert_eq!(c.difference, -1_000);
+    assert_eq!(c.total, 34_000);
+    assert!(s.close_day(&a, &day, Some(1), "").is_err(), "closed once");
+    assert!(s.cash_move(&a, "in", 100, "late").is_err(), "no changes after closing");
+    let z = plain_text(&s.day_receipt(&day).unwrap());
+    for want in ["DAY CLOSING", "TOTAL SALES", "340.00", "SHORT", "-10.00", "Hour by hour", "STILL OPEN"] {
+        assert!(z.contains(want), "{want} missing:\n{z}");
+    }
+    assert_eq!(s.day_closings(10).unwrap().len(), 1);
+    // Reopen (owner, with a reason), then it can be closed again.
+    assert!(s.reopen_day(&a, &day, "").is_err());
+    s.reopen_day(&a, &day, "Late bill").unwrap();
+    s.close_day(&a, &day, Some(118_000), "").unwrap();
+
+    // Day bounds: 4 am to 4 am.
+    let (from, to) = s.day_bounds("2026-12-09").unwrap();
+    assert!(from.starts_with("2026-12-09T04:00:00"), "{from}");
+    assert!(to.starts_with("2026-12-10T04:00:00"), "{to}");
+}
+
+#[test]
+fn table_bookings() {
+    let (_d, s) = store();
+    let a = owner(&s);
+    let (t, _pbm, _chai) = seed(&s, &a);
+    let soon = (chrono::Local::now() + chrono::Duration::minutes(60))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    let mut r = Reservation {
+        id: 0,
+        name: "Sharma".into(),
+        phone: "98300 12345".into(),
+        guests: 4,
+        at: soon.clone(),
+        table_id: Some(t.id),
+        table_name: None,
+        note: "Birthday".into(),
+        status: String::new(),
+        created_at: String::new(),
+        created_by: None,
+    };
+    assert!(s.save_reservation(&a, &r).is_err(), "off by default");
+    let mut st = s.settings();
+    st.features.reservations = true;
+    s.save_settings(&a, st).unwrap();
+    let saved = s.save_reservation(&a, &r).unwrap();
+    assert_eq!(saved.status, "booked");
+    assert_eq!(saved.table_name.as_deref(), Some(t.name.as_str()));
+    // Same table within 90 minutes: refused.
+    r.name = "Gupta".into();
+    let e = s.save_reservation(&a, &r).unwrap_err();
+    assert!(e.to_string().contains("already booked"), "{e}");
+    // The floor shows the booking on the free table.
+    let fl = s.floor().unwrap();
+    let tile = fl.iter().find(|x| x.table.id == t.id).unwrap();
+    assert_eq!(tile.booking.as_ref().map(|b| b.name.as_str()), Some("Sharma"));
+    assert_eq!(s.reservations(&soon[..10]).unwrap().len(), 1);
+    // Seat them: the table opens with 4 guests.
+    let o = s.seat_reservation(&a, saved.id, None).unwrap();
+    assert_eq!(o.guests, Some(4));
+    assert_eq!(s.reservation(saved.id).unwrap().status, "seated");
+    assert!(s.seat_reservation(&a, saved.id, None).is_err());
+    // Cancel another.
+    r.table_id = None;
+    let other = s.save_reservation(&a, &r).unwrap();
+    assert_eq!(s.set_reservation_status(&a, other.id, "no_show").unwrap().status, "no_show");
 }

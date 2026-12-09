@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use crate::model::{Bill, BillStatus, CreditNote, SalesReport};
+use crate::model::{Bill, BillStatus, CreditNote, DaySummary, SalesReport};
 use crate::money::{self, Paise};
 use crate::settings::Settings;
 use crate::upi;
@@ -48,6 +48,10 @@ pub enum Block {
         data: String,
     },
     Blank,
+    /// Small print, centred (the printer's smaller font).
+    Small {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -300,6 +304,9 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
             format!("Table: {}", bill.table_name)
         },
     ));
+    if bill.split_part > 0 {
+        b.push(row(format!("Split bill {}", bill.split_part), ""));
+    }
     let guests = bill
         .guests
         .map(|g| format!("Guests: {g}"))
@@ -323,10 +330,18 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
         .lines
         .iter()
         .map(|l| ItemRow {
-            name: if l.portion.is_empty() {
-                l.name.clone()
-            } else {
-                format!("{} ({})", l.name, l.portion)
+            name: {
+                let base = if l.portion.is_empty() {
+                    l.name.clone()
+                } else {
+                    format!("{} ({})", l.name, l.portion)
+                };
+                if l.addons.is_empty() {
+                    base
+                } else {
+                    let a: Vec<&str> = l.addons.iter().map(|a| a.name.as_str()).collect();
+                    format!("{base} + {}", a.join(", "))
+                }
             },
             qty: l.qty,
             rate: l.unit_price,
@@ -399,8 +414,22 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
     b.push(Block::Rule { ch: '=' });
     match bill.status {
         BillStatus::Paid => {
-            let mode = bill.payment_mode.clone().unwrap_or_default().to_uppercase();
-            b.push(text(format!("PAID - {mode}"), Align::Center, true, false));
+            if bill.payments.len() > 1 {
+                b.push(text("PAID", Align::Center, true, false));
+                for p in &bill.payments {
+                    b.push(row(
+                        format!("  {}", mode_label(&p.mode)),
+                        money::format(p.amount),
+                    ));
+                }
+            } else {
+                let mode = bill.payment_mode.clone().unwrap_or_default();
+                let mut line = format!("PAID - {}", mode_label(&mode).to_uppercase());
+                if mode == "online" && !bill.source.is_empty() {
+                    line = format!("PAID ONLINE - {} #{}", bill.source.to_uppercase(), bill.source_ref);
+                }
+                b.push(text(line, Align::Center, true, false));
+            }
         }
         BillStatus::Cancelled => {
             if let Some(r) = &bill.cancel_reason {
@@ -455,11 +484,38 @@ pub fn bill(s: &Settings, bill: &Bill, duplicate: bool) -> Receipt {
             b.push(text(l.trim(), Align::Center, false, false));
         }
     }
+    if s.printing.show_branding && !s.practice {
+        b.push(Block::Blank);
+        b.push(Block::Small {
+            text: BRANDING.into(),
+        });
+    }
     practice_banner(s, &mut b);
     Receipt {
         columns: cols,
         paper_width_mm: s.printing.paper_width_mm,
         blocks: b,
+    }
+}
+
+/// The small line at the end of bills (can be switched off in Settings → Printing).
+pub const BRANDING: &str = "Billing by TableBill · neel28sarkar.github.io/tablebill";
+
+/// "upi" → "UPI", "cash" → "Cash".
+pub fn mode_label(mode: &str) -> String {
+    match mode {
+        "upi" => "UPI".into(),
+        "cash" => "Cash".into(),
+        "card" => "Card".into(),
+        "online" => "Online".into(),
+        "split" => "Split".into(),
+        "" => "".into(),
+        m => {
+            let mut c = m.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        }
     }
 }
 
@@ -644,6 +700,13 @@ pub fn report(s: &Settings, r: &SalesReport, title: &str) -> Receipt {
             money::format(r.unpaid_amount),
         ));
     }
+    if !r.by_source.is_empty() {
+        b.push(Block::Rule { ch: '-' });
+        b.push(text("Online orders", Align::Left, true, false));
+        for o in &r.by_source {
+            b.push(row(format!("{} ({})", o.source, o.bills), money::format(o.amount)));
+        }
+    }
     if !r.items.is_empty() {
         b.push(Block::Rule { ch: '-' });
         let items: Vec<ItemRow> = r
@@ -688,6 +751,266 @@ pub fn report(s: &Settings, r: &SalesReport, title: &str) -> Receipt {
     }
 }
 
+/// Day-closing (Z) report: the whole day's sales and the cash drawer.
+pub fn day_close(s: &Settings, d: &DaySummary) -> Receipt {
+    let cols = s.printing.columns();
+    let r = &d.sales;
+    let mut b = Vec::new();
+    practice_banner(s, &mut b);
+    if !s.business.name.trim().is_empty() {
+        b.push(text(s.business.name.trim(), Align::Center, true, false));
+    }
+    b.push(text("DAY CLOSING", Align::Center, true, true));
+    let day = chrono::NaiveDate::parse_from_str(&d.day, "%Y-%m-%d")
+        .map(|x| x.format("%a %d-%m-%Y").to_string())
+        .unwrap_or_else(|_| d.day.clone());
+    b.push(text(day, Align::Center, true, false));
+    b.push(text(
+        format!("{} to {}", display_time(&d.from), display_time(&d.to)),
+        Align::Center,
+        false,
+        false,
+    ));
+    if d.closed.is_none() {
+        b.push(text("(DAY NOT CLOSED YET)", Align::Center, false, false));
+    }
+    b.push(Block::Rule { ch: '=' });
+    b.push(Block::Row {
+        left: "TOTAL SALES".into(),
+        right: format!("₹ {}", money::format(r.net_after_credit_notes)),
+        bold: true,
+        tall: true,
+    });
+    b.push(Block::Rule { ch: '=' });
+    b.push(row("Bills", r.bills.to_string()));
+    if !r.first_bill.is_empty() {
+        b.push(row("Bill numbers", format!("{} to", r.first_bill)));
+        b.push(row("", r.last_bill.clone()));
+    }
+    if r.guests > 0 {
+        b.push(row("Guests", r.guests.to_string()));
+    }
+    if r.bills > 0 {
+        b.push(row("Average bill", money::format(r.total / r.bills)));
+    }
+    b.push(Block::Rule { ch: '-' });
+    b.push(row("Item total", money::format(r.subtotal)));
+    let disc = r.item_discount + r.discount;
+    if disc != 0 {
+        b.push(row("Discounts", format!("-{}", money::format(disc))));
+    }
+    if r.service_charge != 0 {
+        b.push(row("Service charge", money::format(r.service_charge)));
+    }
+    if r.cgst + r.sgst != 0 {
+        b.push(row("Taxable value", money::format(r.taxable)));
+        b.push(row("CGST", money::format(r.cgst)));
+        b.push(row("SGST", money::format(r.sgst)));
+    }
+    if r.round_off != 0 {
+        b.push(row("Round off", money::format(r.round_off)));
+    }
+    b.push(Block::Row {
+        left: "Net sales".into(),
+        right: money::format(r.total),
+        bold: true,
+        tall: false,
+    });
+    if r.credit_notes > 0 {
+        b.push(row(
+            format!("Credit notes ({})", r.credit_notes),
+            format!("-{}", money::format(r.credit_note_total)),
+        ));
+        b.push(Block::Row {
+            left: "After credit notes".into(),
+            right: money::format(r.net_after_credit_notes),
+            bold: true,
+            tall: false,
+        });
+    }
+    b.push(Block::Rule { ch: '-' });
+    b.push(text("Where it came from", Align::Left, true, false));
+    if r.dine_in_bills > 0 {
+        b.push(row(format!("Dine-in ({})", r.dine_in_bills), money::format(r.dine_in_total)));
+    }
+    if r.takeaway_bills > 0 {
+        b.push(row(format!("Takeaway ({})", r.takeaway_bills), money::format(r.takeaway_total)));
+    }
+    for o in &r.by_source {
+        b.push(row(format!("{} ({})", o.source, o.bills), money::format(o.amount)));
+        if o.commission > 0 {
+            b.push(row(
+                "  less commission (est.)",
+                format!("-{}", money::format(o.commission)),
+            ));
+        }
+    }
+    b.push(Block::Rule { ch: '-' });
+    b.push(text("How it was paid", Align::Left, true, false));
+    for m in &r.by_mode {
+        b.push(row(
+            format!("{} ({})", mode_label(&m.mode.to_lowercase()), m.bills),
+            money::format(m.amount),
+        ));
+    }
+    if r.unpaid_bills > 0 {
+        b.push(row(
+            format!("NOT PAID ({})", r.unpaid_bills),
+            money::format(r.unpaid_amount),
+        ));
+    }
+    if r.split_payments > 0 {
+        b.push(text(
+            format!("({} bills paid in parts)", r.split_payments),
+            Align::Left,
+            false,
+            false,
+        ));
+    }
+    if s.features.cash_drawer {
+        b.push(Block::Rule { ch: '-' });
+        b.push(text("Cash drawer", Align::Left, true, false));
+        b.push(row("Opening cash", money::format(d.opening_cash)));
+        b.push(row("+ Cash sales", money::format(d.cash_sales)));
+        if d.cash_in != 0 {
+            b.push(row("+ Money in", money::format(d.cash_in)));
+        }
+        if d.cash_out != 0 {
+            b.push(row("- Money out", money::format(d.cash_out)));
+        }
+        if d.cash_refunds != 0 {
+            b.push(row("- Cash refunds", money::format(d.cash_refunds)));
+        }
+        b.push(Block::Row {
+            left: "Should be in drawer".into(),
+            right: money::format(d.expected_cash),
+            bold: true,
+            tall: false,
+        });
+        for m in &d.moves {
+            b.push(text(
+                format!(
+                    "  {} {} {}",
+                    if m.kind == "in" { "In " } else { "Out" },
+                    money::format(m.amount),
+                    m.reason
+                ),
+                Align::Left,
+                false,
+                false,
+            ));
+        }
+        if let Some(c) = &d.closed {
+            b.push(row("Counted", money::format(c.counted_cash)));
+            let diff = c.counted_cash - c.expected_cash;
+            let label = if diff == 0 {
+                "Difference".to_string()
+            } else if diff > 0 {
+                "EXTRA".to_string()
+            } else {
+                "SHORT".to_string()
+            };
+            b.push(Block::Row {
+                left: label,
+                right: money::format(diff),
+                bold: true,
+                tall: false,
+            });
+        }
+    }
+    if !r.by_hour.is_empty() {
+        b.push(Block::Rule { ch: '-' });
+        b.push(text("Hour by hour", Align::Left, true, false));
+        for h in &r.by_hour {
+            b.push(row(
+                format!("{:02}:00-{:02}:00 ({})", h.hour, (h.hour + 1) % 24, h.bills),
+                money::format(h.amount),
+            ));
+        }
+    }
+    if !r.items.is_empty() {
+        b.push(Block::Rule { ch: '-' });
+        b.push(text("Items sold", Align::Left, true, false));
+        let items: Vec<ItemRow> = r
+            .items
+            .iter()
+            .map(|i| ItemRow {
+                name: i.name.clone(),
+                qty: i.qty,
+                rate: 0,
+                discount: 0,
+                discount_bp: None,
+                amount: i.amount,
+            })
+            .collect();
+        b.append(&mut item_table(cols, &items, false));
+    }
+    if !r.addons.is_empty() {
+        b.push(text("Extras", Align::Left, true, false));
+        for x in &r.addons {
+            b.push(row(format!("{} x {}", x.qty, x.name), money::format(x.amount)));
+        }
+    }
+    if !r.cancelled.is_empty() {
+        b.push(Block::Rule { ch: '-' });
+        b.push(text(
+            format!("Cancelled bills ({})", r.cancelled.len()),
+            Align::Left,
+            true,
+            false,
+        ));
+        for c in &r.cancelled {
+            b.push(row(c.number.clone(), money::format(c.total)));
+            b.push(text(format!("  {}", c.reason), Align::Left, false, false));
+        }
+    }
+    if d.open_orders > 0 {
+        b.push(Block::Rule { ch: '*' });
+        b.push(text(
+            format!(
+                "{} ORDERS STILL OPEN ({}), NOT IN THESE SALES",
+                d.open_orders,
+                money::format(d.open_amount)
+            ),
+            Align::Center,
+            true,
+            false,
+        ));
+        b.push(Block::Rule { ch: '*' });
+    }
+    b.push(Block::Rule { ch: '-' });
+    if let Some(c) = &d.closed {
+        b.push(text(
+            format!(
+                "Closed {} by {}",
+                display_time(&c.at),
+                c.by.clone().unwrap_or_default()
+            ),
+            Align::Left,
+            false,
+            false,
+        ));
+        if !c.note.is_empty() {
+            b.push(text(format!("Note: {}", c.note), Align::Left, false, false));
+        }
+    }
+    b.push(text(
+        format!("Printed {}", chrono::Local::now().format("%d-%m-%Y %H:%M")),
+        Align::Left,
+        false,
+        false,
+    ));
+    b.push(Block::Blank);
+    b.push(Block::Blank);
+    b.push(row("Signature", "______________"));
+    practice_banner(s, &mut b);
+    Receipt {
+        columns: cols,
+        paper_width_mm: s.printing.paper_width_mm,
+        blocks: b,
+    }
+}
+
 /// Render a receipt to plain text lines (used by ESC/POS and PDF, and for tests).
 /// Returns (line, bold, big, tall) for text-ish blocks and the QR data separately.
 pub enum Rendered {
@@ -700,6 +1023,13 @@ pub enum Rendered {
     },
     Qr(String),
     Blank,
+    /// Small-font line, centred.
+    Small(String),
+}
+
+/// The small font fits a third more characters on a line.
+pub fn small_columns(cols: usize) -> usize {
+    cols * 4 / 3
 }
 
 pub fn render_lines(r: &Receipt) -> Vec<Rendered> {
@@ -765,6 +1095,11 @@ pub fn render_lines(r: &Receipt) -> Vec<Rendered> {
             }),
             Block::Qr { data } => out.push(Rendered::Qr(data.clone())),
             Block::Blank => out.push(Rendered::Blank),
+            Block::Small { text } => {
+                for l in wrap(text, small_columns(cols)) {
+                    out.push(Rendered::Small(l));
+                }
+            }
         }
     }
     out

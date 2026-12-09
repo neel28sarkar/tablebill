@@ -30,6 +30,20 @@ pub fn router() -> Router<Shared> {
         .route("/bills/{id}/payments", post(record_payment))
         .route("/credit-notes", get(credit_notes))
         .route("/reports/sales", get(sales))
+        .route("/online-orders", post(online_order))
+}
+
+/// A connector (Swiggy / Zomato integration partner, a script…) sends an
+/// online order. See docs/ONLINE-ORDERS.md.
+async fn online_order(
+    e: Extension,
+    Json(input): Json<tablebill_core::store::online::OnlineOrderInput>,
+) -> R<tablebill_core::store::online::OnlineOrderResult> {
+    e.require("orders:write")?;
+    let actor = e.actor();
+    Ok(Json(
+        run(move || e.store.import_online_order(&actor, &input)).await?,
+    ))
 }
 
 async fn info(e: Extension) -> R<Value> {

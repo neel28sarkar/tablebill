@@ -127,16 +127,104 @@ impl Sums {
     }
 }
 
+impl Sums {
+    /// This sum's share for `part` of `whole` (for a bill paid in parts).
+    /// Round-off absorbs the paise so the share still balances.
+    fn share(&self, part: Paise, whole: Paise) -> Sums {
+        if whole == 0 {
+            return *self;
+        }
+        let f = |v: Paise| ((v as i128 * part as i128) / whole as i128) as Paise;
+        let mut s = Sums {
+            subtotal: f(self.subtotal),
+            discount: f(self.discount),
+            service_charge: f(self.service_charge),
+            taxable: f(self.taxable),
+            cgst: f(self.cgst),
+            sgst: f(self.sgst),
+            round_off: 0,
+            total: part,
+        };
+        s.round_off = s.total - s.taxable - s.cgst - s.sgst;
+        s
+    }
+    fn minus(&self, o: &Sums) -> Sums {
+        Sums {
+            subtotal: self.subtotal - o.subtotal,
+            discount: self.discount - o.discount,
+            service_charge: self.service_charge - o.service_charge,
+            taxable: self.taxable - o.taxable,
+            cgst: self.cgst - o.cgst,
+            sgst: self.sgst - o.sgst,
+            round_off: self.round_off - o.round_off,
+            total: self.total - o.total,
+        }
+    }
+}
+
+/// Who owes / paid for a bill: one ledger per payment mode (several for a
+/// split payment), or the unpaid ledger. Empty = nothing to post.
+fn parties_for(cfg: &Tally, b: &Bill) -> Vec<(String, Paise)> {
+    let l = &cfg.ledgers;
+    match b.status {
+        BillStatus::Paid => {
+            let mut out: Vec<(String, Paise)> = Vec::new();
+            for p in &b.payments {
+                let ledger = l.for_mode(&p.mode).to_string();
+                match out.iter_mut().find(|(n, _)| *n == ledger) {
+                    Some(e) => e.1 += p.amount,
+                    None => out.push((ledger, p.amount)),
+                }
+            }
+            if out.is_empty() {
+                out.push((
+                    l.for_mode(b.payment_mode.as_deref().unwrap_or("other")).to_string(),
+                    b.total,
+                ));
+            }
+            out
+        }
+        BillStatus::Unpaid if cfg.include_unpaid => vec![(l.unpaid.clone(), b.total)],
+        _ => vec![],
+    }
+}
+
+/// A bill's amounts shared out over its payment parts (last part takes the remainder).
+fn split_sums(b: &Bill, parties: &[(String, Paise)]) -> Vec<(String, Sums)> {
+    let mut whole = Sums::default();
+    whole.add(b);
+    let mut left = whole;
+    let mut out = Vec::new();
+    for (i, (ledger, amount)) in parties.iter().enumerate() {
+        let s = if i + 1 == parties.len() {
+            left
+        } else {
+            whole.share(*amount, whole.total)
+        };
+        left = left.minus(&s);
+        out.push((ledger.clone(), s));
+    }
+    out
+}
+
 /// Sales voucher lines. Sales is the value before discount and tax, so the
 /// voucher always balances: party = sales − discount + service + taxes ± round-off.
 fn sale_entries(cfg: &Tally, party: &str, s: &Sums) -> Vec<Entry> {
+    sale_entries_multi(cfg, &[(party.to_string(), s.total)], s)
+}
+
+/// Like `sale_entries`, with several paying ledgers (split payment).
+fn sale_entries_multi(cfg: &Tally, parties: &[(String, Paise)], s: &Sums) -> Vec<Entry> {
     let l = &cfg.ledgers;
     let use_disc = !l.discount.trim().is_empty() && s.discount != 0;
     let sales = s.taxable - s.service_charge + if use_disc { s.discount } else { 0 };
-    let mut e = vec![Entry {
-        ledger: party.to_string(),
-        amount: -s.total,
-    }];
+    let mut e: Vec<Entry> = parties
+        .iter()
+        .map(|(p, amt)| Entry {
+            ledger: p.clone(),
+            amount: -amt,
+        })
+        .collect();
     e.push(Entry {
         ledger: l.sales.clone(),
         amount: sales,
@@ -207,16 +295,6 @@ pub fn build(
     let mut bill_ids = Vec::new();
     let mut skipped = Vec::new();
 
-    let party_for = |b: &Bill| -> Option<String> {
-        match b.status {
-            BillStatus::Paid => Some(
-                l.for_mode(b.payment_mode.as_deref().unwrap_or("other"))
-                    .to_string(),
-            ),
-            BillStatus::Unpaid if cfg.include_unpaid => Some(l.unpaid.clone()),
-            _ => None,
-        }
-    };
 
     if cfg.voucher_mode == "daily" {
         // date → party → (sums, bill numbers, ids)
@@ -226,14 +304,25 @@ pub fn build(
                 bill_ids.push(b.id); // nothing to post; mark as handled
                 continue;
             }
-            let Some(party) = party_for(b) else {
+            let parties = parties_for(cfg, b);
+            if parties.is_empty() {
                 skipped.push(format!("{} (not paid yet)", b.display_number()));
                 continue;
-            };
-            let e = days.entry((tally_date(&b.created_at), party)).or_default();
-            e.0.add(b);
-            e.1.push(b.display_number());
-            e.2.push(b.id);
+            }
+            for (party, sums) in split_sums(b, &parties) {
+                let e = days.entry((tally_date(&b.created_at), party)).or_default();
+                let t = &mut e.0;
+                t.subtotal += sums.subtotal;
+                t.discount += sums.discount;
+                t.service_charge += sums.service_charge;
+                t.taxable += sums.taxable;
+                t.cgst += sums.cgst;
+                t.sgst += sums.sgst;
+                t.round_off += sums.round_off;
+                t.total += sums.total;
+                e.1.push(b.display_number());
+                e.2.push(b.id);
+            }
         }
         for ((date, party), (sums, numbers, ids)) in days {
             let mode = party
@@ -257,6 +346,9 @@ pub fn build(
             });
             bill_ids.extend(ids);
         }
+        // A bill paid in parts appears under each mode: mark it once.
+        bill_ids.sort_unstable();
+        bill_ids.dedup();
     } else {
         for b in bills.iter().filter(|b| b.superseded_by.is_none()) {
             if b.status == BillStatus::Cancelled {
@@ -278,10 +370,12 @@ pub fn build(
                 bill_ids.push(b.id);
                 continue;
             }
-            let Some(party) = party_for(b) else {
+            let parties = parties_for(cfg, b);
+            if parties.is_empty() {
                 skipped.push(format!("{} (not paid yet)", b.display_number()));
                 continue;
-            };
+            }
+            let party = parties[0].0.clone();
             let mut sums = Sums::default();
             sums.add(b);
             let mut narration = format!(
@@ -303,7 +397,7 @@ pub fn build(
                 party: party.clone(),
                 narration,
                 cancelled: false,
-                entries: sale_entries(cfg, &party, &sums),
+                entries: sale_entries_multi(cfg, &parties, &sums),
             });
             bill_ids.push(b.id);
         }
@@ -508,6 +602,18 @@ mod tests {
         let gross = taxable + tax;
         let total = crate::money::round_to_rupee(gross);
         Bill {
+            payments: if status == BillStatus::Paid {
+                vec![crate::model::PaymentPart {
+                    mode: mode.into(),
+                    amount: total,
+                    reference: String::new(),
+                }]
+            } else {
+                vec![]
+            },
+            source: String::new(),
+            source_ref: String::new(),
+            split_part: 0,
             gstin: String::new(),
             id,
             number: format!("26-27/{id:04}"),
@@ -531,6 +637,7 @@ mod tests {
                 amount: subtotal,
                 discount: 0,
                 discount_bp: None,
+                addons: vec![],
             }],
             subtotal,
             item_discount: 0,

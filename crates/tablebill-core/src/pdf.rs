@@ -59,6 +59,7 @@ pub fn render(r: &Receipt, title: &str) -> Vec<u8> {
             }
             Rendered::Qr(_) => qr_size + line_h,
             Rendered::Blank => line_h * 0.6,
+            Rendered::Small(_) => line_h * 0.8,
         };
     }
     let page_h = (height + margin_y * 2.0).max(60.0 * MM);
@@ -122,6 +123,18 @@ pub fn render(r: &Receipt, title: &str) -> Vec<u8> {
                 y -= line_h * 0.5;
             }
             Rendered::Blank => y -= line_h * 0.6,
+            Rendered::Small(text) => {
+                let h = line_h * 0.8;
+                y -= h;
+                let fs = size * 0.75;
+                let w = text.chars().count() as f64 * char_w * 0.75;
+                let x = margin_x + ((printable - w) / 2.0).max(0.0);
+                c.push_str(&format!(
+                    "BT /F1 {fs:.2} Tf {x:.2} {:.2} Td ({}) Tj ET\n",
+                    y + h * 0.22,
+                    esc(text)
+                ));
+            }
         }
     }
 

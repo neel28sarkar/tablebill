@@ -10,7 +10,8 @@ type Block =
   | { kind: 'pre'; text: string; bold: boolean }
   | { kind: 'rule'; ch: string }
   | { kind: 'qr'; data: string }
-  | { kind: 'blank' };
+  | { kind: 'blank' }
+  | { kind: 'small'; text: string };
 
 export interface Receipt {
   columns: number;
@@ -59,6 +60,10 @@ export function receiptHtml(r: Receipt): string {
       lines.push(`<div class="${b.bold ? 'b' : ''}">${esc(b.text.slice(0, cols)) || '&nbsp;'}</div>`);
     } else if (b.kind === 'rule') {
       lines.push(`<div>${esc(b.ch.repeat(cols))}</div>`);
+    } else if (b.kind === 'small') {
+      for (const l of wrap(b.text, Math.floor((cols * 4) / 3))) {
+        lines.push(`<div class="c small">${esc(l)}</div>`);
+      }
     } else if (b.kind === 'qr') {
       lines.push(`<div class="qr">${qrSvg(b.data, 1)}</div>`);
     } else {

@@ -116,6 +116,40 @@ pub struct BillOptions {
     pub customer_name: Option<String>,
     #[serde(default)]
     pub customer_phone: Option<String>,
+    /// Split bill: only these items (and quantities). None = everything not yet billed.
+    #[serde(default)]
+    pub items: Option<Vec<SplitItem>>,
+}
+
+/// One item (and how many of it) to put on a split bill.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SplitItem {
+    pub line_id: i64,
+    pub qty: i64,
+}
+
+/// Check a list of extras from the menu editor.
+fn clean_addons(list: &[Addon]) -> Result<Vec<Addon>> {
+    if list.len() > 30 {
+        return Err(Error::invalid("At most 30 extras"));
+    }
+    let mut out: Vec<Addon> = Vec::new();
+    for a in list {
+        let name = clean_name(&a.name, "Extra name", 30)?;
+        if !(0..=1_000_000).contains(&a.price) {
+            return Err(Error::invalid(format!(
+                "Price for the extra '{name}' looks wrong"
+            )));
+        }
+        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            return Err(Error::invalid(format!("Extra '{name}' is listed twice")));
+        }
+        out.push(Addon {
+            name,
+            price: a.price,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -174,6 +208,7 @@ fn map_category(r: &Row) -> rusqlite::Result<Category> {
         name: r.get("name")?,
         sort: r.get("sort")?,
         active: r.get("active")?,
+        addons: serde_json::from_str(&r.get::<_, String>("addons")?).unwrap_or_default(),
     })
 }
 fn map_item(r: &Row) -> rusqlite::Result<MenuItem> {
@@ -187,6 +222,7 @@ fn map_item(r: &Row) -> rusqlite::Result<MenuItem> {
         portions: serde_json::from_str(&portions).unwrap_or_default(),
         active: r.get("active")?,
         sort: r.get("sort")?,
+        addons: serde_json::from_str(&r.get::<_, String>("addons")?).unwrap_or_default(),
     })
 }
 fn map_line(r: &Row) -> rusqlite::Result<OrderLine> {
@@ -200,11 +236,33 @@ fn map_line(r: &Row) -> rusqlite::Result<OrderLine> {
         kot_qty: r.get("kot_qty")?,
         note: r.get("note")?,
         discount: serde_json::from_str(&r.get::<_, String>("discount")?).unwrap_or_default(),
+        billed_qty: r.get("billed_qty")?,
+        addons: serde_json::from_str(&r.get::<_, String>("addons")?).unwrap_or_default(),
     })
 }
 fn map_bill(r: &Row) -> rusqlite::Result<Bill> {
     let lines: String = r.get("lines")?;
+    let total: Paise = r.get("total")?;
+    let status: String = r.get("status")?;
+    let payment_mode: Option<String> = r.get("payment_mode")?;
+    let payment_ref: Option<String> = r.get("payment_ref")?;
+    let mut payments: Vec<PaymentPart> =
+        serde_json::from_str(&r.get::<_, String>("payments")?).unwrap_or_default();
+    // Bills paid before split payments existed: one part, the whole amount.
+    if payments.is_empty() && status == "paid" {
+        if let Some(m) = &payment_mode {
+            payments.push(PaymentPart {
+                mode: m.clone(),
+                amount: total,
+                reference: payment_ref.clone().unwrap_or_default(),
+            });
+        }
+    }
     Ok(Bill {
+        payments,
+        source: r.get("source")?,
+        source_ref: r.get("source_ref")?,
+        split_part: r.get("split_part")?,
         id: r.get("id")?,
         number: r.get("number")?,
         gstin: r.get("gstin")?,
@@ -233,10 +291,10 @@ fn map_bill(r: &Row) -> rusqlite::Result<Bill> {
         gst_rate_bp: r.get("gst_rate_bp")?,
         prices_include_gst: r.get("prices_include_gst")?,
         round_off: r.get("round_off")?,
-        total: r.get("total")?,
-        status: BillStatus::parse(&r.get::<_, String>("status")?),
-        payment_mode: r.get("payment_mode")?,
-        payment_ref: r.get("payment_ref")?,
+        total,
+        status: BillStatus::parse(&status),
+        payment_mode,
+        payment_ref,
         payment_provider: r.get("payment_provider")?,
         paid_at: r.get("paid_at")?,
         cancel_reason: r.get("cancel_reason")?,
@@ -887,17 +945,18 @@ impl Store {
     pub fn save_category(&self, a: &Actor, c: &Category) -> Result<Category> {
         require_owner(a)?;
         let name = clean_name(&c.name, "Category name", 40)?;
+        let addons = serde_json::to_string(&clean_addons(&c.addons)?)?;
         let db = self.db();
         let id = if c.id == 0 {
             db.execute(
-                "INSERT INTO categories (name, sort, active) VALUES (?1, ?2, ?3)",
-                params![name, c.sort, c.active],
+                "INSERT INTO categories (name, sort, active, addons) VALUES (?1, ?2, ?3, ?4)",
+                params![name, c.sort, c.active, addons],
             )?;
             db.last_insert_rowid()
         } else {
             db.execute(
-                "UPDATE categories SET name = ?1, sort = ?2, active = ?3 WHERE id = ?4",
-                params![name, c.sort, c.active, c.id],
+                "UPDATE categories SET name = ?1, sort = ?2, active = ?3, addons = ?4 WHERE id = ?5",
+                params![name, c.sort, c.active, addons, c.id],
             )?;
             c.id
         };
@@ -980,17 +1039,18 @@ impl Store {
         require_owner(a)?;
         let (name, portions) = Self::validate_item(item)?;
         let portions_json = serde_json::to_string(&portions)?;
+        let addons = serde_json::to_string(&clean_addons(&item.addons)?)?;
         let db = self.db();
         let id = if item.id == 0 {
             db.execute(
-                "INSERT INTO menu_items (category_id, name, code, veg, portions, active, sort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![item.category_id, name, item.code.trim(), item.veg, portions_json, item.active, item.sort],
+                "INSERT INTO menu_items (category_id, name, code, veg, portions, active, sort, addons) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![item.category_id, name, item.code.trim(), item.veg, portions_json, item.active, item.sort, addons],
             )?;
             db.last_insert_rowid()
         } else {
             db.execute(
-                "UPDATE menu_items SET category_id = ?1, name = ?2, code = ?3, veg = ?4, portions = ?5, active = ?6, sort = ?7 WHERE id = ?8",
-                params![item.category_id, name, item.code.trim(), item.veg, portions_json, item.active, item.sort, item.id],
+                "UPDATE menu_items SET category_id = ?1, name = ?2, code = ?3, veg = ?4, portions = ?5, active = ?6, sort = ?7, addons = ?8 WHERE id = ?9",
+                params![item.category_id, name, item.code.trim(), item.veg, portions_json, item.active, item.sort, addons, item.id],
             )?;
             item.id
         };
@@ -1081,6 +1141,7 @@ impl Store {
                         name: cat.clone(),
                         sort: cats.len() as i64,
                         active: true,
+                        addons: vec![],
                     },
                 )?;
                 cats.insert(cat.to_lowercase(), c.id);
@@ -1097,6 +1158,7 @@ impl Store {
                     portions,
                     active: true,
                     sort: order as i64,
+                    addons: vec![],
                 },
             )?;
             count += 1;
@@ -1115,14 +1177,21 @@ impl Store {
                 |r| {
                     let kind: String = r.get("kind")?;
                     let token: Option<i64> = r.get("token")?;
+                    let source: String = r.get("source")?;
+                    let source_ref: String = r.get("source_ref")?;
                     Ok(Order {
                         id: r.get("id")?,
                         table_id: r.get("table_id")?,
-                        table_name: if kind == "takeaway" {
+                        table_name: if !source.is_empty() {
+                            format!("{source} #{source_ref}")
+                        } else if kind == "takeaway" {
                             format!("Takeaway #{}", token.unwrap_or(0))
                         } else {
                             r.get("table_name")?
                         },
+                        source,
+                        source_ref,
+                        bills: Vec::new(),
                         kind,
                         token,
                         status: r.get("status")?,
@@ -1142,6 +1211,25 @@ impl Store {
             .query_map([order_id], map_line)?
             .collect::<rusqlite::Result<_>>()?;
         order.subtotal = order.lines.iter().map(|l| l.amount()).sum();
+        let mut st = db.prepare(
+            "SELECT id, number, revision, total, status FROM bills WHERE order_id = ?1 AND superseded_by IS NULL ORDER BY id",
+        )?;
+        order.bills = st
+            .query_map([order_id], |r| {
+                let number: String = r.get(1)?;
+                let rev: i64 = r.get(2)?;
+                Ok(BillRef {
+                    id: r.get(0)?,
+                    number: if rev > 0 {
+                        format!("{number} (Rev {rev})")
+                    } else {
+                        number
+                    },
+                    total: r.get(3)?,
+                    status: BillStatus::parse(&r.get::<_, String>(4)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(order)
     }
 
@@ -1177,18 +1265,28 @@ impl Store {
     pub fn floor(&self) -> Result<Vec<TableStatus>> {
         let tables = self.tables(false)?;
         let orders = self.open_orders()?;
+        let bookings = if self.settings().features.reservations {
+            self.bookings_for_floor()?
+        } else {
+            Vec::new()
+        };
+        let booking_for = |t: &DiningTable| bookings.iter().find(|b| b.table_id == Some(t.id)).cloned();
         let status = |t: DiningTable, o: Option<&Order>| match o {
             Some(o) => TableStatus {
                 order_id: Some(o.id),
                 opened_at: Some(o.opened_at.clone()),
                 guests: o.guests,
-                items: o.lines.iter().map(|l| l.qty).sum(),
+                items: o.lines.iter().map(|l| l.open_qty()).sum(),
                 amount: o.subtotal,
                 pending_kot: o.lines.iter().filter(|l| l.qty != l.kot_qty).count() as i64,
                 takeaway: o.kind == "takeaway",
+                source: o.source.clone(),
+                part_billed: o.lines.iter().any(|l| l.billed_qty > 0),
+                booking: None,
                 table: t,
             },
             None => TableStatus {
+                booking: booking_for(&t),
                 table: t,
                 order_id: None,
                 opened_at: None,
@@ -1197,6 +1295,8 @@ impl Store {
                 amount: 0,
                 pending_kot: 0,
                 takeaway: false,
+                source: String::new(),
+                part_billed: false,
             },
         };
         let mut out: Vec<TableStatus> = tables
@@ -1211,7 +1311,11 @@ impl Store {
                 id: o.table_id,
                 name: o.table_name.clone(),
                 seats: 0,
-                section: "Takeaway".into(),
+                section: if o.source.is_empty() {
+                    "Takeaway".into()
+                } else {
+                    "Online".into()
+                },
                 sort: o.token.unwrap_or(0),
                 active: true,
             };
@@ -1222,6 +1326,11 @@ impl Store {
 
     /// Start a takeaway order (no table). Returns the new order with its token number.
     pub fn new_takeaway(&self, a: &Actor) -> Result<Order> {
+        self.new_takeaway_from(a, "", "")
+    }
+
+    /// A takeaway order, or an online order when `source` names the platform.
+    pub(crate) fn new_takeaway_from(&self, a: &Actor, source: &str, source_ref: &str) -> Result<Order> {
         let db = self.db();
         let tx = db.unchecked_transaction()?;
         let free: Option<i64> = tx
@@ -1249,6 +1358,13 @@ impl Store {
             }
         };
         let id = Self::ensure_open_order(&tx, a, slot)?;
+        if !source.is_empty() {
+            tx.execute(
+                "UPDATE orders SET source = ?1, source_ref = ?2 WHERE id = ?3",
+                params![source, source_ref, id],
+            )?;
+            Self::audit(&tx, a, "order.online", format!("{source} #{source_ref}"))?;
+        }
         tx.commit()?;
         let order = Self::load_order(&db, id)?;
         drop(db);
@@ -1307,7 +1423,8 @@ impl Store {
         self.emit("order.updated", json!({ "order": order }));
     }
 
-    /// Add a menu item to a table. Opens the table if needed.
+    /// Add a menu item (with any extras chosen) to a table. Opens the table if needed.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_item(
         &self,
         a: &Actor,
@@ -1316,6 +1433,7 @@ impl Store {
         portion: &str,
         qty: i64,
         note: &str,
+        addons: &[String],
     ) -> Result<Order> {
         if !(1..=999).contains(&qty) {
             return Err(Error::invalid("Quantity must be between 1 and 999"));
@@ -1343,13 +1461,39 @@ impl Store {
             })
             .ok_or_else(|| Error::invalid("Choose a portion"))?
             .clone();
+        // Extras: the item's own plus its category's, in the order chosen.
+        let mut offered = item.addons.clone();
+        if let Some(cid) = item.category_id {
+            let cat: Option<String> = db
+                .query_row("SELECT addons FROM categories WHERE id = ?1", [cid], |r| r.get(0))
+                .optional()?;
+            if let Some(c) = cat {
+                for x in serde_json::from_str::<Vec<Addon>>(&c).unwrap_or_default() {
+                    if !offered.iter().any(|o| o.name.eq_ignore_ascii_case(&x.name)) {
+                        offered.push(x);
+                    }
+                }
+            }
+        }
+        let mut chosen: Vec<Addon> = Vec::new();
+        for name in addons {
+            let x = offered
+                .iter()
+                .find(|o| o.name.eq_ignore_ascii_case(name.trim()))
+                .ok_or_else(|| Error::invalid(format!("'{}' is not an extra for this item", name.trim())))?;
+            if !chosen.iter().any(|c| c.name == x.name) {
+                chosen.push(x.clone());
+            }
+        }
+        let unit_price = p.price + chosen.iter().map(|x| x.price).sum::<Paise>();
+        let addons_json = serde_json::to_string(&chosen)?;
         let tx = db.unchecked_transaction()?;
         let order_id = Self::ensure_open_order(&tx, a, table_id)?;
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM order_lines WHERE order_id = ?1 AND item_id = ?2 AND portion = ?3 AND note = ?4 AND unit_price = ?5
-                 AND discount = '{\"type\":\"none\"}'",
-                params![order_id, item.id, p.name, note, p.price],
+                 AND discount = '{\"type\":\"none\"}' AND addons = ?6",
+                params![order_id, item.id, p.name, note, unit_price, addons_json],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1362,9 +1506,9 @@ impl Store {
             }
             None => {
                 tx.execute(
-                    "INSERT INTO order_lines (order_id, item_id, item_name, portion, unit_price, qty, note, added_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![order_id, item.id, item.name, p.name, p.price, qty, note, now()],
+                    "INSERT INTO order_lines (order_id, item_id, item_name, portion, unit_price, qty, note, added_at, addons)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![order_id, item.id, item.name, p.name, unit_price, qty, note, now(), addons_json],
                 )?;
             }
         }
@@ -1436,6 +1580,12 @@ impl Store {
         }
         let db = self.db();
         let (order_id, line) = Self::line_order(&db, line_id)?;
+        if qty < line.billed_qty {
+            return Err(Error::Conflict(format!(
+                "{} of this item are already on a bill",
+                line.billed_qty
+            )));
+        }
         if qty == 0 && line.kot_qty == 0 {
             db.execute("DELETE FROM order_lines WHERE id = ?1", [line_id])?;
         } else {
@@ -1486,6 +1636,11 @@ impl Store {
         }
         let db = self.db();
         let (order_id, line) = Self::line_order(&db, line_id)?;
+        if line.billed_qty > 0 {
+            return Err(Error::Conflict(
+                "Part of this item is already on a bill, so its discount cannot change".into(),
+            ));
+        }
         if let Discount::Amount(v) = discount {
             if v > line.gross() {
                 return Err(Error::invalid(
@@ -1588,17 +1743,31 @@ impl Store {
             return Err(Error::Conflict("This order has already been billed".into()));
         }
         let sent = order.lines.iter().any(|l| l.kot_qty > 0);
-        let has_items = order.lines.iter().any(|l| l.qty > 0);
+        let has_items = order.lines.iter().any(|l| l.open_qty() > 0);
+        let part_billed = order.lines.iter().any(|l| l.billed_qty > 0);
         if (sent || has_items) && !a.is_owner() {
             return Err(Error::Forbidden);
         }
         if has_items && reason.trim().is_empty() {
             return Err(Error::invalid("Please give a reason"));
         }
-        db.execute(
-            "UPDATE orders SET status = 'void', closed_at = ?1 WHERE id = ?2",
-            params![now(), order_id],
-        )?;
+        if part_billed {
+            // Some items are already on bills: drop only what is left and
+            // close the order as billed.
+            db.execute(
+                "UPDATE order_lines SET qty = billed_qty WHERE order_id = ?1",
+                [order_id],
+            )?;
+            db.execute(
+                "UPDATE orders SET status = 'billed', closed_at = ?1 WHERE id = ?2",
+                params![now(), order_id],
+            )?;
+        } else {
+            db.execute(
+                "UPDATE orders SET status = 'void', closed_at = ?1 WHERE id = ?2",
+                params![now(), order_id],
+            )?;
+        }
         Self::audit(
             &db,
             a,
@@ -1695,6 +1864,44 @@ impl Store {
         }
     }
 
+    /// The items (and how many of each) going on this bill.
+    fn bill_selection(order: &Order, opts: &BillOptions) -> Result<Vec<(OrderLine, i64)>> {
+        let Some(items) = &opts.items else {
+            return Ok(order
+                .lines
+                .iter()
+                .filter(|l| l.open_qty() > 0)
+                .map(|l| (l.clone(), l.open_qty()))
+                .collect());
+        };
+        let mut out: Vec<(OrderLine, i64)> = Vec::new();
+        for it in items {
+            if it.qty == 0 {
+                continue;
+            }
+            let l = order
+                .lines
+                .iter()
+                .find(|l| l.id == it.line_id)
+                .ok_or_else(|| Error::invalid("That item is not on this order"))?;
+            if out.iter().any(|(o, _)| o.id == l.id) {
+                return Err(Error::invalid("An item is listed twice"));
+            }
+            if it.qty < 0 || it.qty > l.open_qty() {
+                return Err(Error::invalid(format!(
+                    "Only {} of {} are left to bill",
+                    l.open_qty(),
+                    l.display_name()
+                )));
+            }
+            out.push((l.clone(), it.qty));
+        }
+        if out.is_empty() {
+            return Err(Error::invalid("Choose the items for this bill"));
+        }
+        Ok(out)
+    }
+
     /// Takeaway bills have no service charge unless it is asked for.
     fn opts_for(order: &Order, opts: &BillOptions) -> BillOptions {
         let mut o = opts.clone();
@@ -1708,13 +1915,11 @@ impl Store {
     pub fn preview_bill(&self, order_id: i64, opts: &BillOptions) -> Result<Totals> {
         let s = self.settings();
         let order = self.order(order_id)?;
-        let amounts: Vec<LineAmount> = order
-            .lines
+        let amounts: Vec<LineAmount> = Self::bill_selection(&order, opts)?
             .iter()
-            .filter(|l| l.qty > 0)
-            .map(|l| LineAmount {
-                gross: l.gross(),
-                discount: l.discount_amount(),
+            .map(|(l, k)| LineAmount {
+                gross: l.unit_price * k,
+                discount: l.discount_for(*k),
             })
             .collect();
         Ok(billing::compute(
@@ -1730,12 +1935,17 @@ impl Store {
         let tx = db.unchecked_transaction()?;
         let (bill, table_id) = Self::write_bill(&tx, &s, a, order_id, opts)?;
         tx.commit()?;
+        let order = Self::load_order(&db, order_id)?;
         drop(db);
         self.emit("bill.created", json!({ "bill": bill }));
-        self.emit(
-            "order.updated",
-            json!({ "order_id": order_id, "table_id": table_id, "status": "billed" }),
-        );
+        if order.status == "open" {
+            self.order_changed(&order);
+        } else {
+            self.emit(
+                "order.updated",
+                json!({ "order_id": order_id, "table_id": table_id, "status": "billed" }),
+            );
+        }
         let _ = self.daily_backup_if_due();
         Ok(bill)
     }
@@ -1773,21 +1983,24 @@ impl Store {
         if order.status != "open" {
             return Err(Error::Conflict("This order has already been billed".into()));
         }
-        let lines: Vec<BillLine> = order
-            .lines
+        if opts.items.is_some() && !s.features.split_bills {
+            return Err(Error::invalid("Split bills are switched off in Settings"));
+        }
+        let picked = Self::bill_selection(&order, opts)?;
+        let lines: Vec<BillLine> = picked
             .iter()
-            .filter(|l| l.qty > 0)
-            .map(|l| BillLine {
+            .map(|(l, k)| BillLine {
                 name: l.item_name.clone(),
                 portion: l.portion.clone(),
-                qty: l.qty,
+                qty: *k,
                 unit_price: l.unit_price,
-                amount: l.amount(),
-                discount: l.discount_amount(),
+                amount: l.unit_price * k - l.discount_for(*k),
+                discount: l.discount_for(*k),
                 discount_bp: match l.discount {
                     Discount::Percent(bp) if bp > 0 => Some(bp),
                     _ => None,
                 },
+                addons: l.addons.clone(),
             })
             .collect();
         if lines.is_empty() {
@@ -1805,23 +2018,14 @@ impl Store {
                 .collect::<Vec<_>>(),
             &charges,
         );
-        let series = if s.numbering.financial_year {
-            financial_year(chrono::Local::now().date_naive())
-        } else {
-            "all".to_string()
-        };
-        let digits = s.numbering.digits.clamp(1, 8) as usize;
+        let series = s.numbering.series(chrono::Local::now().date_naive());
         let mut seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM bills WHERE series = ?1",
             [&series],
             |r| r.get(0),
         )?;
         let number = loop {
-            let n = if s.numbering.financial_year {
-                format!("{}{}/{:0digits$}", s.numbering.prefix, series, seq)
-            } else {
-                format!("{}{:0digits$}", s.numbering.prefix, seq)
-            };
+            let n = s.numbering.format(&series, seq);
             let taken: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM bills WHERE number = ?1)",
                 [&n],
@@ -1837,11 +2041,24 @@ impl Store {
                 .map(|v| v.trim().chars().take(max).collect::<String>())
                 .filter(|v| !v.is_empty())
         };
+        // Does this bill take everything that is left? Then the table is freed.
+        let closes = order
+            .lines
+            .iter()
+            .all(|l| l.open_qty() == picked.iter().find(|(p, _)| p.id == l.id).map_or(0, |(_, k)| *k));
+        let earlier: i64 = tx.query_row(
+            "SELECT count(*) FROM bills WHERE order_id = ?1 AND root_id IS NULL",
+            [order_id],
+            |r| r.get(0),
+        )?;
+        let split_part = if earlier > 0 || !closes { earlier + 1 } else { 0 };
         tx.execute(
             "INSERT INTO bills (number, series, seq, order_id, table_name, guests, created_at, created_by, lines,
                 subtotal, discount, discount_label, service_charge, service_charge_bp, taxable, cgst, sgst, gst_rate_bp,
-                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount, order_kind, gstin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                prices_include_gst, round_off, total, customer_name, customer_phone, item_discount, order_kind, gstin,
+                source, source_ref, split_part)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
+                ?27, ?28, ?29)",
             params![
                 number,
                 series,
@@ -1873,13 +2090,24 @@ impl Store {
                 } else {
                     String::new()
                 },
+                order.source,
+                order.source_ref,
+                split_part,
             ],
         )?;
         let bill_id = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE orders SET status = 'billed', closed_at = ?1 WHERE id = ?2",
-            params![now(), order_id],
-        )?;
+        for (l, k) in &picked {
+            tx.execute(
+                "UPDATE order_lines SET billed_qty = billed_qty + ?1 WHERE id = ?2",
+                params![k, l.id],
+            )?;
+        }
+        if closes {
+            tx.execute(
+                "UPDATE orders SET status = 'billed', closed_at = ?1 WHERE id = ?2",
+                params![now(), order_id],
+            )?;
+        }
         Self::audit(
             tx,
             a,
@@ -1945,7 +2173,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub const PAYMENT_MODES: &'static [&'static str] = &["cash", "upi", "card", "other"];
+    pub const PAYMENT_MODES: &'static [&'static str] = &["cash", "upi", "card", "online", "other"];
 
     /// Mark a bill paid. `amount`, if given, must match the bill (payment gateways).
     pub fn mark_paid(
@@ -1960,15 +2188,10 @@ impl Store {
         let mode = mode.trim().to_lowercase();
         if !Self::PAYMENT_MODES.contains(&mode.as_str()) {
             return Err(Error::invalid(
-                "Payment mode must be cash, upi, card or other",
+                "Payment mode must be cash, upi, card, online or other",
             ));
         }
         let bill = self.bill(bill_id)?;
-        match bill.status {
-            BillStatus::Cancelled => return Err(Error::Conflict("This bill was cancelled".into())),
-            BillStatus::Paid => return Err(Error::Conflict("This bill is already paid".into())),
-            BillStatus::Unpaid => {}
-        }
         if let Some(amt) = amount {
             if amt != bill.total {
                 return Err(Error::invalid(format!(
@@ -1978,26 +2201,96 @@ impl Store {
                 )));
             }
         }
-        let trim = |o: Option<&str>, n: usize| {
-            o.map(|v| v.trim().chars().take(n).collect::<String>())
-                .filter(|v| !v.is_empty())
+        let part = PaymentPart {
+            mode,
+            amount: bill.total,
+            reference: reference.unwrap_or("").to_string(),
         };
+        self.record_payment(a, bill, vec![part], provider)
+    }
+
+    /// Pay a bill in several ways (e.g. ₹500 cash + ₹700 UPI). The parts
+    /// must add up to the bill exactly.
+    pub fn pay_split(&self, a: &Actor, bill_id: i64, parts: Vec<PaymentPart>) -> Result<Bill> {
+        if parts.len() > 1 && !self.settings().features.split_bills {
+            return Err(Error::invalid("Split payments are switched off in Settings"));
+        }
+        let bill = self.bill(bill_id)?;
+        self.record_payment(a, bill, parts, None)
+    }
+
+    fn record_payment(
+        &self,
+        a: &Actor,
+        bill: Bill,
+        parts: Vec<PaymentPart>,
+        provider: Option<&str>,
+    ) -> Result<Bill> {
+        let bill_id = bill.id;
+        match bill.status {
+            BillStatus::Cancelled => return Err(Error::Conflict("This bill was cancelled".into())),
+            BillStatus::Paid => return Err(Error::Conflict("This bill is already paid".into())),
+            BillStatus::Unpaid => {}
+        }
+        if bill.superseded_by.is_some() {
+            return Err(Error::Conflict(
+                "This is an old copy of a revised bill. Pay the new copy".into(),
+            ));
+        }
+        if parts.is_empty() || parts.len() > 10 {
+            return Err(Error::invalid("Split the payment into 1 to 10 parts"));
+        }
+        let mut clean_parts = Vec::new();
+        for p in parts {
+            let mode = p.mode.trim().to_lowercase();
+            if !Self::PAYMENT_MODES.contains(&mode.as_str()) {
+                return Err(Error::invalid(
+                    "Payment mode must be cash, upi, card, online or other",
+                ));
+            }
+            if p.amount < 0 || (p.amount == 0 && bill.total != 0) {
+                return Err(Error::invalid("Each part must be more than ₹0"));
+            }
+            clean_parts.push(PaymentPart {
+                mode,
+                amount: p.amount,
+                reference: p.reference.trim().chars().take(80).collect(),
+            });
+        }
+        let paid: Paise = clean_parts.iter().map(|p| p.amount).sum();
+        if paid != bill.total {
+            return Err(Error::invalid(format!(
+                "The parts add up to {}, but the bill is {}",
+                crate::money::format(paid),
+                crate::money::format(bill.total)
+            )));
+        }
+        let first = clean_parts[0].mode.clone();
+        let mode = if clean_parts.iter().all(|p| p.mode == first) {
+            first
+        } else {
+            "split".to_string()
+        };
+        let refs: Vec<&str> = clean_parts
+            .iter()
+            .map(|p| p.reference.as_str())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let reference = (!refs.is_empty()).then(|| refs.join("; ").chars().take(80).collect::<String>());
+        let provider = provider
+            .map(|v| v.trim().chars().take(40).collect::<String>())
+            .filter(|v| !v.is_empty());
+        let detail = clean_parts
+            .iter()
+            .map(|p| format!("{} {}", p.mode, crate::money::format(p.amount)))
+            .collect::<Vec<_>>()
+            .join(" + ");
         let db = self.db();
         db.execute(
-            "UPDATE bills SET status = 'paid', payment_mode = ?1, payment_ref = ?2, payment_provider = ?3, paid_at = ?4 WHERE id = ?5",
-            params![mode, trim(reference, 80), trim(provider, 40), now(), bill_id],
+            "UPDATE bills SET status = 'paid', payment_mode = ?1, payment_ref = ?2, payment_provider = ?3, paid_at = ?4, payments = ?5 WHERE id = ?6",
+            params![mode, reference, provider, now(), serde_json::to_string(&clean_parts)?, bill_id],
         )?;
-        Self::audit(
-            &db,
-            a,
-            "bill.paid",
-            format!(
-                "{} {} {}",
-                bill.number,
-                mode,
-                crate::money::format(bill.total)
-            ),
-        )?;
+        Self::audit(&db, a, "bill.paid", format!("{} {}", bill.number, detail))?;
         let bill = db.query_row(
             &format!("{BILL_SELECT} WHERE b.id = ?1"),
             [bill_id],
@@ -2077,6 +2370,7 @@ impl Store {
     // ======================= reports =======================
 
     pub fn sales_report(&self, from: &str, to: &str) -> Result<SalesReport> {
+        let settings = self.settings();
         let bills = self.bills(from, to, None, 10_000)?;
         let mut r = SalesReport {
             from: from.into(),
@@ -2085,7 +2379,14 @@ impl Store {
         };
         let mut modes: BTreeMap<String, ModeTotal> = BTreeMap::new();
         let mut items: BTreeMap<String, ItemTotal> = BTreeMap::new();
+        let mut extras: BTreeMap<String, ItemTotal> = BTreeMap::new();
+        let mut sources: BTreeMap<String, SourceTotal> = BTreeMap::new();
+        let mut hours: BTreeMap<u32, HourTotal> = BTreeMap::new();
         for b in bills.iter().rev() {
+            if r.first_bill.is_empty() {
+                r.first_bill = b.display_number();
+            }
+            r.last_bill = b.display_number();
             if b.status == BillStatus::Cancelled {
                 r.cancelled.push(CancelledBill {
                     number: b.number.clone(),
@@ -2096,10 +2397,31 @@ impl Store {
                 continue;
             }
             r.bills += 1;
-            if b.order_kind == "takeaway" {
+            if !b.source.is_empty() {
+                let e = sources.entry(b.source.clone()).or_insert(SourceTotal {
+                    source: b.source.clone(),
+                    ..Default::default()
+                });
+                e.bills += 1;
+                e.amount += b.total;
+            } else if b.order_kind == "takeaway" {
                 r.takeaway_bills += 1;
                 r.takeaway_total += b.total;
+            } else {
+                r.dine_in_bills += 1;
+                r.dine_in_total += b.total;
             }
+            let hour = b
+                .created_at
+                .get(11..13)
+                .and_then(|h| h.parse::<u32>().ok())
+                .unwrap_or(0);
+            let h = hours.entry(hour).or_insert(HourTotal {
+                hour,
+                ..Default::default()
+            });
+            h.bills += 1;
+            h.amount += b.total;
             r.guests += b.guests.unwrap_or(0);
             r.subtotal += b.subtotal;
             r.item_discount += b.item_discount;
@@ -2111,17 +2433,18 @@ impl Store {
             r.round_off += b.round_off;
             r.total += b.total;
             if b.status == BillStatus::Paid {
-                let m = b
-                    .payment_mode
-                    .clone()
-                    .unwrap_or_else(|| "other".into())
-                    .to_uppercase();
-                let e = modes.entry(m.clone()).or_insert(ModeTotal {
-                    mode: m,
-                    ..Default::default()
-                });
-                e.bills += 1;
-                e.amount += b.total;
+                if b.payments.len() > 1 {
+                    r.split_payments += 1;
+                }
+                for p in &b.payments {
+                    let m = p.mode.to_uppercase();
+                    let e = modes.entry(m.clone()).or_insert(ModeTotal {
+                        mode: m,
+                        ..Default::default()
+                    });
+                    e.bills += 1;
+                    e.amount += p.amount;
+                }
             } else {
                 r.unpaid_bills += 1;
                 r.unpaid_amount += b.total;
@@ -2138,9 +2461,29 @@ impl Store {
                 });
                 e.qty += l.qty;
                 e.amount += l.amount;
+                for x in &l.addons {
+                    let e = extras.entry(x.name.clone()).or_insert(ItemTotal {
+                        name: x.name.clone(),
+                        ..Default::default()
+                    });
+                    e.qty += l.qty;
+                    e.amount += x.price * l.qty;
+                }
             }
         }
         r.by_mode = modes.into_values().collect();
+        for (_, mut st) in sources {
+            if let Some(p) = settings
+                .features
+                .online_platforms
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&st.source))
+            {
+                st.commission = crate::money::percent_of(st.amount, p.commission_bp);
+            }
+            r.by_source.push(st);
+        }
+        r.by_hour = hours.into_values().collect();
         r.revised_bills = bills
             .iter()
             .filter(|b| b.revision > 0 && b.status != BillStatus::Cancelled)
@@ -2153,6 +2496,9 @@ impl Store {
         let mut items: Vec<ItemTotal> = items.into_values().collect();
         items.sort_by(|a, b| b.amount.cmp(&a.amount).then(a.name.cmp(&b.name)));
         r.items = items;
+        let mut extras: Vec<ItemTotal> = extras.into_values().collect();
+        extras.sort_by(|a, b| b.qty.cmp(&a.qty).then(a.name.cmp(&b.name)));
+        r.addons = extras;
         Ok(r)
     }
 
@@ -2537,6 +2883,9 @@ fn split_csv_line(line: &str) -> Vec<String> {
     out
 }
 
+mod bookings;
+mod day;
+pub mod online;
 mod revise;
 pub use revise::{ReviseInput, ReviseLine};
 

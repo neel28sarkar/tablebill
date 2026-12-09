@@ -85,6 +85,8 @@ pub struct TallyLedgers {
     pub other: String,
     /// Party for bills not paid yet.
     pub unpaid: String,
+    /// Party for online orders paid to the platform (Swiggy, Zomato…).
+    pub online: String,
 }
 impl Default for TallyLedgers {
     fn default() -> Self {
@@ -100,6 +102,7 @@ impl Default for TallyLedgers {
             card: "Card Receipts".into(),
             other: "Other Receipts".into(),
             unpaid: "Restaurant Debtors".into(),
+            online: "Online Orders Receivable".into(),
         }
     }
 }
@@ -109,6 +112,7 @@ impl TallyLedgers {
             "cash" => &self.cash,
             "upi" => &self.upi,
             "card" => &self.card,
+            "online" => &self.online,
             _ => &self.other,
         }
     }
@@ -244,6 +248,8 @@ pub struct Printing {
     pub print_qr: bool,
     /// Show the slip on screen before it prints (bills, reprints, reports).
     pub preview_before_print: bool,
+    /// One small line at the end of bills: "Billing by TableBill · …".
+    pub show_branding: bool,
 }
 impl Default for Printing {
     fn default() -> Self {
@@ -258,6 +264,7 @@ impl Default for Printing {
             feed_lines: 4,
             preview_before_print: true,
             print_qr: true,
+            show_branding: true,
         }
     }
 }
@@ -317,6 +324,39 @@ pub struct Features {
     pub staff_can_revise: bool,
     /// Ask for the number of guests when a table is opened.
     pub ask_guests: bool,
+    /// Bill part of a table's items, or pay one bill in several ways.
+    pub split_bills: bool,
+    /// Merge two tables' orders into one.
+    pub merge_tables: bool,
+    /// Online orders (Swiggy, Zomato and others).
+    pub online_orders: bool,
+    pub online_platforms: Vec<OnlinePlatform>,
+    /// Table bookings.
+    pub reservations: bool,
+    /// Count cash in the drawer when closing the day.
+    pub cash_drawer: bool,
+    /// The business day starts at this hour (0–11). 4 = sales up to 3:59 am
+    /// count towards the day before, for places open after midnight.
+    pub day_starts_hour: u32,
+}
+
+/// An online ordering platform and the commission it takes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OnlinePlatform {
+    pub name: String,
+    /// Commission in basis points (1800 = 18%). Used for the report only.
+    pub commission_bp: BasisPoints,
+    pub active: bool,
+}
+impl Default for OnlinePlatform {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            commission_bp: 0,
+            active: true,
+        }
+    }
 }
 impl Default for Features {
     fn default() -> Self {
@@ -339,6 +379,22 @@ impl Default for Features {
             revise_window: "until_exported".into(),
             staff_can_revise: false,
             ask_guests: false,
+            split_bills: true,
+            merge_tables: true,
+            online_orders: false,
+            online_platforms: vec![
+                OnlinePlatform {
+                    name: "Swiggy".into(),
+                    ..Default::default()
+                },
+                OnlinePlatform {
+                    name: "Zomato".into(),
+                    ..Default::default()
+                },
+            ],
+            reservations: false,
+            cash_drawer: true,
+            day_starts_hour: 4,
         }
     }
 }
@@ -348,17 +404,59 @@ impl Default for Features {
 pub struct Numbering {
     /// Text before the number, e.g. "CAFE/". Keep it short: GST allows 16 characters.
     pub prefix: String,
-    /// Restart numbering every financial year (1 April) and include the year.
-    pub financial_year: bool,
+    pub style: NumberStyle,
     pub digits: u32,
 }
 impl Default for Numbering {
     fn default() -> Self {
         Self {
             prefix: String::new(),
-            financial_year: true,
+            style: NumberStyle::Monthly,
             digits: 4,
         }
+    }
+}
+
+/// How bill numbers are made.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberStyle {
+    /// 202612/0001 — year and month, counting from 1 every month.
+    #[default]
+    Monthly,
+    /// 26-27/0001 — financial year, counting from 1 every 1 April.
+    FinancialYear,
+    /// 0001 — one count that never restarts.
+    Running,
+}
+impl Numbering {
+    /// The series a bill made on `d` belongs to: "202612", "26-27" or "all".
+    pub fn series(&self, d: chrono::NaiveDate) -> String {
+        match self.style {
+            NumberStyle::Monthly => d.format("%Y%m").to_string(),
+            NumberStyle::FinancialYear => crate::store::financial_year(d),
+            NumberStyle::Running => "all".into(),
+        }
+    }
+    /// The full bill number, e.g. "CP/202612/0042".
+    pub fn format(&self, series: &str, seq: i64) -> String {
+        let digits = self.digits.clamp(1, 8) as usize;
+        match self.style {
+            NumberStyle::Running => format!("{}{:0digits$}", self.prefix, seq),
+            _ => format!("{}{}/{:0digits$}", self.prefix, series, seq),
+        }
+    }
+    /// Longest number this setting can make (GST allows 16 characters).
+    pub fn max_len(&self) -> usize {
+        let prefix = self.prefix.chars().count();
+        let digits = self.digits.clamp(1, 8) as usize;
+        prefix
+            + digits
+            + match self.style {
+                NumberStyle::Monthly => 7,
+                NumberStyle::FinancialYear => 6,
+                NumberStyle::Running => 0,
+            }
     }
 }
 
@@ -478,6 +576,38 @@ impl Settings {
             return Err(Error::invalid(
                 "Bill number prefix can only use letters, numbers, / and -",
             ));
+        }
+        if self.numbering.max_len() > 16 {
+            return Err(Error::invalid(format!(
+                "Bill numbers would be {} characters long, like {}. GST allows at most 16: use a shorter prefix or fewer digits",
+                self.numbering.max_len(),
+                self.numbering.format(
+                    &self.numbering.series(chrono::Local::now().date_naive()),
+                    1
+                )
+            )));
+        }
+        if f.day_starts_hour > 11 {
+            return Err(Error::invalid(
+                "The business day must start between midnight and 11 am",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for p in &f.online_platforms {
+            let n = p.name.trim();
+            if n.is_empty() || n.chars().count() > 20 {
+                return Err(Error::invalid(
+                    "Each online platform needs a name of up to 20 characters",
+                ));
+            }
+            if !seen.insert(n.to_lowercase()) {
+                return Err(Error::invalid(format!("{n} is listed twice")));
+            }
+            if !(0..=5_000).contains(&p.commission_bp) {
+                return Err(Error::invalid(
+                    "Platform commission must be between 0% and 50%",
+                ));
+            }
         }
         if !self.upi.vpa.is_empty() && !crate::upi::is_valid_vpa(&self.upi.vpa) {
             return Err(Error::invalid(

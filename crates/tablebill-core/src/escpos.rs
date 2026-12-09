@@ -69,6 +69,9 @@ pub fn ascii_receipt(r: &Receipt) -> Receipt {
                 text: to_printer_text(text),
                 bold: *bold,
             },
+            Block::Small { text } => Block::Small {
+                text: to_printer_text(text),
+            },
             other => other.clone(),
         })
         .collect();
@@ -152,6 +155,13 @@ pub fn encode(r: &Receipt, p: &Printing) -> Vec<u8> {
                 }
             }
             Rendered::Blank => out.push(b'\n'),
+            Rendered::Small(text) => {
+                // ESC M 1 = font B (smaller), then back to font A.
+                out.extend_from_slice(&[ESC, b'a', 1, ESC, b'E', 0, GS, b'!', 0, ESC, b'M', 1]);
+                out.extend_from_slice(text.as_bytes());
+                out.push(b'\n');
+                out.extend_from_slice(&[ESC, b'M', 0]);
+            }
         }
     }
     out.extend_from_slice(&[ESC, b'a', 0, ESC, b'E', 0, GS, b'!', 0]);

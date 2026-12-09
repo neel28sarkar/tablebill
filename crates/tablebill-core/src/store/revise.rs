@@ -143,13 +143,13 @@ impl Store {
                     return Err(Error::invalid("Quantity must be between 1 and 999"));
                 }
                 l.discount.validate()?;
-                let (name, portion, unit_price) = match (l.from_line, l.item_id) {
+                let (name, portion, unit_price, addons) = match (l.from_line, l.item_id) {
                     (Some(i), _) => {
                         let b = old
                             .lines
                             .get(i)
                             .ok_or_else(|| Error::invalid("Unknown line on the bill"))?;
-                        (b.name.clone(), b.portion.clone(), b.unit_price)
+                        (b.name.clone(), b.portion.clone(), b.unit_price, b.addons.clone())
                     }
                     (None, Some(id)) => {
                         let item = db
@@ -175,7 +175,7 @@ impl Store {
                             })
                             .ok_or_else(|| Error::invalid("Choose a portion"))?
                             .clone();
-                        (item.name, p.name, p.price)
+                        (item.name, p.name, p.price, Vec::new())
                     }
                     _ => {
                         return Err(Error::invalid(
@@ -203,6 +203,7 @@ impl Store {
                         Discount::Percent(bp) if bp > 0 => Some(bp),
                         _ => None,
                     },
+                    addons,
                 });
             }
         }
@@ -294,9 +295,9 @@ impl Store {
             "INSERT INTO bills (number, series, seq, revision, root_id, revise_reason, revised_at, order_id, table_name,
                 guests, created_at, created_by, lines, subtotal, item_discount, discount, discount_label, service_charge,
                 service_charge_bp, taxable, cgst, sgst, gst_rate_bp, prices_include_gst, round_off, total,
-                customer_name, customer_phone, order_kind, gstin)
+                customer_name, customer_phone, order_kind, gstin, source, source_ref, split_part)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+                ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
             params![
                 old.number,
                 series,
@@ -335,6 +336,9 @@ impl Store {
                 } else {
                     s.business.gstin.trim().to_uppercase()
                 },
+                old.source,
+                old.source_ref,
+                old.split_part,
             ],
         )?;
         let new_id = tx.last_insert_rowid();
@@ -423,7 +427,7 @@ impl Store {
         };
         let tax = amount - taxable;
         let (cgst, sgst) = (tax - tax / 2, tax / 2);
-        let series = financial_year(chrono::Local::now().date_naive());
+        let series = self.settings().numbering.series(chrono::Local::now().date_naive());
         let db = self.db();
         let tx = db.unchecked_transaction()?;
         let seq: i64 = tx.query_row(
@@ -431,7 +435,11 @@ impl Store {
             [&series],
             |r| r.get(0),
         )?;
-        let number = format!("CN/{series}/{seq:04}");
+        let number = if series == "all" {
+            format!("CN/{seq:04}")
+        } else {
+            format!("CN/{series}/{seq:04}")
+        };
         tx.execute(
             "INSERT INTO credit_notes (number, series, seq, bill_id, bill_number, created_at, created_by, reason,
                 taxable, cgst, sgst, gst_rate_bp, total, refund_mode, gstin)

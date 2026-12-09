@@ -143,6 +143,8 @@ pub fn router(state: Shared) -> Router {
         .route("/tables/{id}/guests", post(set_guests))
         .route("/lines/{id}", post(update_line))
         .route("/orders/{id}/move", post(move_order))
+        .route("/orders/{id}/merge", post(merge_order))
+        .route("/online/orders", post(new_online_order))
         .route("/orders/{id}/void", post(void_order))
         .route("/orders/{id}/kot", post(send_kot))
         .route("/orders/{id}/preview", post(preview_bill))
@@ -156,6 +158,7 @@ pub fn router(state: Shared) -> Router {
         .route("/bills/{id}/pdf", get(bill_pdf))
         .route("/bills/{id}/save-pdf", post(save_bill_pdf))
         .route("/bills/{id}/pay", post(pay_bill))
+        .route("/bills/{id}/pay-split", post(pay_split))
         .route("/bills/{id}/cancel", post(cancel_bill))
         .route("/bills/{id}/email", post(email_bill))
         .route("/bills/{id}/share", post(share_bill))
@@ -186,6 +189,19 @@ pub fn router(state: Shared) -> Router {
         .route("/reports/sales/receipt", get(report_receipt))
         .route("/reports/sales/csv", get(sales_csv))
         .route("/reports/sales/save", post(save_report))
+        // day closing
+        .route("/day", get(day_summary))
+        .route("/day/opening", post(day_opening))
+        .route("/day/cash", post(day_cash))
+        .route("/day/close", post(day_close))
+        .route("/day/reopen", post(day_reopen))
+        .route("/day/closings", get(day_closings))
+        .route("/day/receipt", get(day_receipt))
+        .route("/day/print", post(day_print))
+        // table bookings
+        .route("/bookings", get(list_bookings).post(save_booking))
+        .route("/bookings/{id}/status", post(booking_status))
+        .route("/bookings/{id}/seat", post(seat_booking))
         // backups
         .route("/backups", get(list_backups).post(backup_now))
         .route("/backups/restore", post(restore_backup))
@@ -853,6 +869,8 @@ struct AddItemReq {
     qty: i64,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    addons: Vec<String>,
 }
 fn one() -> i64 {
     1
@@ -860,10 +878,31 @@ fn one() -> i64 {
 async fn add_item(u: User, Path(table): Path<i64>, Json(b): Json<AddItemReq>) -> R<Order> {
     Ok(Json(
         run(move || {
-            u.store
-                .add_item(&u.actor, table, b.item_id, &b.portion, b.qty, &b.note)
+            u.store.add_item(
+                &u.actor, table, b.item_id, &b.portion, b.qty, &b.note, &b.addons,
+            )
         })
         .await?,
+    ))
+}
+#[derive(Deserialize)]
+struct MergeReq {
+    /// The other table's order, whose items move into this one.
+    from_order: i64,
+}
+async fn merge_order(u: User, Path(id): Path<i64>, Json(b): Json<MergeReq>) -> R<Order> {
+    Ok(Json(
+        run(move || u.store.merge_orders(&u.actor, b.from_order, id)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct OnlineReq {
+    platform: String,
+    order_ref: String,
+}
+async fn new_online_order(u: User, Json(b): Json<OnlineReq>) -> R<Order> {
+    Ok(Json(
+        run(move || u.store.new_online_order(&u.actor, &b.platform, &b.order_ref)).await?,
     ))
 }
 #[derive(Deserialize)]
@@ -1098,6 +1137,131 @@ async fn pay_bill(u: User, Path(id): Path<i64>, Json(b): Json<PayReq>) -> R<Bill
         .await?,
     ))
 }
+#[derive(Deserialize)]
+struct PaySplitReq {
+    parts: Vec<PaymentPart>,
+}
+async fn pay_split(u: User, Path(id): Path<i64>, Json(b): Json<PaySplitReq>) -> R<Bill> {
+    Ok(Json(
+        run(move || u.store.pay_split(&u.actor, id, b.parts)).await?,
+    ))
+}
+
+// ---------------- day closing ----------------
+
+#[derive(Deserialize)]
+struct DayQ {
+    day: Option<String>,
+}
+fn day_or_today(store: &Store, day: Option<String>) -> String {
+    day.filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| store.business_day())
+}
+async fn day_summary(u: User, Query(q): Query<DayQ>) -> R<Value> {
+    let today = u.store.business_day();
+    let day = day_or_today(&u.store, q.day);
+    let sum = run(move || u.store.day_summary(&day)).await?;
+    Ok(Json(json!({ "today": today, "summary": sum })))
+}
+#[derive(Deserialize)]
+struct AmountReq {
+    amount: i64,
+}
+async fn day_opening(u: User, Json(b): Json<AmountReq>) -> R<DaySummary> {
+    Ok(Json(
+        run(move || u.store.set_opening_cash(&u.actor, b.amount)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct CashReq {
+    kind: String,
+    amount: i64,
+    #[serde(default)]
+    reason: String,
+}
+async fn day_cash(u: User, Json(b): Json<CashReq>) -> R<DaySummary> {
+    Ok(Json(
+        run(move || u.store.cash_move(&u.actor, &b.kind, b.amount, &b.reason)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct CloseDayReq {
+    day: String,
+    counted_cash: Option<i64>,
+    #[serde(default)]
+    note: String,
+}
+async fn day_close(u: User, Json(b): Json<CloseDayReq>) -> R<DaySummary> {
+    Ok(Json(
+        run(move || u.store.close_day(&u.actor, &b.day, b.counted_cash, &b.note)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct ReopenDayReq {
+    day: String,
+    #[serde(default)]
+    reason: String,
+}
+async fn day_reopen(u: User, Json(b): Json<ReopenDayReq>) -> R<DaySummary> {
+    Ok(Json(
+        run(move || u.store.reopen_day(&u.actor, &b.day, &b.reason)).await?,
+    ))
+}
+async fn day_closings(u: User) -> R<Value> {
+    let rows = run(move || u.store.day_closings(60)).await?;
+    Ok(Json(json!(rows
+        .into_iter()
+        .map(|(day, c)| json!({ "day": day, "closed": c }))
+        .collect::<Vec<_>>())))
+}
+async fn day_receipt(u: User, Query(q): Query<DayQ>) -> R<receipt::Receipt> {
+    let day = day_or_today(&u.store, q.day);
+    Ok(Json(run(move || u.store.day_receipt(&day)).await?))
+}
+async fn day_print(u: User, Query(q): Query<DayQ>) -> R<PrintOutcome> {
+    let s = u.store.settings();
+    let day = day_or_today(&u.store, q.day);
+    let st = u.store.clone();
+    let r = run(move || st.day_receipt(&day)).await?;
+    Ok(Json(
+        printing::print(&s, s.printing.bill_printer.clone(), r, 1, "TableBill day closing").await,
+    ))
+}
+
+// ---------------- table bookings ----------------
+
+async fn list_bookings(u: User, Query(q): Query<DayQ>) -> R<Vec<Reservation>> {
+    let day = q
+        .day
+        .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    Ok(Json(run(move || u.store.reservations(&day)).await?))
+}
+async fn save_booking(u: User, Json(r): Json<Reservation>) -> R<Reservation> {
+    Ok(Json(run(move || u.store.save_reservation(&u.actor, &r)).await?))
+}
+#[derive(Deserialize)]
+struct BookingStatusReq {
+    status: String,
+}
+async fn booking_status(
+    u: User,
+    Path(id): Path<i64>,
+    Json(b): Json<BookingStatusReq>,
+) -> R<Reservation> {
+    Ok(Json(
+        run(move || u.store.set_reservation_status(&u.actor, id, &b.status)).await?,
+    ))
+}
+#[derive(Deserialize)]
+struct SeatReq {
+    table_id: Option<i64>,
+}
+async fn seat_booking(u: User, Path(id): Path<i64>, Json(b): Json<SeatReq>) -> R<Order> {
+    Ok(Json(
+        run(move || u.store.seat_reservation(&u.actor, id, b.table_id)).await?,
+    ))
+}
+
 async fn cancel_bill(u: User, Path(id): Path<i64>, Json(b): Json<ReasonReq>) -> R<Bill> {
     Ok(Json(
         run(move || u.store.cancel_bill(&u.actor, id, &b.reason)).await?,
