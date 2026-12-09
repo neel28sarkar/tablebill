@@ -760,12 +760,14 @@
     transition: transform 0.08s, background 0.15s;
   }
   .item-tile:hover {
+    background: var(--surface);
     background: color-mix(in srgb, var(--accent) 5%, var(--surface));
   }
   .item-tile:active {
     transform: scale(0.97);
   }
   .item-tile.flash {
+    background: var(--surface);
     background: color-mix(in srgb, var(--ok) 18%, var(--surface));
   }
   .iname {

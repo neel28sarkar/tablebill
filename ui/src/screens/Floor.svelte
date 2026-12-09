@@ -372,7 +372,9 @@
     transform: scale(0.98);
   }
   .tile.occupied {
+    border-color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--surface);
     background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   }
   .tile.occupied::before {

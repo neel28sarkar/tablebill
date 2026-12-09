@@ -229,7 +229,7 @@
   .kot.slow { border-top-color: var(--warn); }
   .kot.late { border-top-color: var(--danger); }
   .kot.fresh { animation: pop 1s ease 3; }
-  @keyframes pop { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); } }
+  @keyframes pop { 50% { box-shadow: 0 0 0 4px var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); } }
   .kot-top { display: flex; align-items: baseline; gap: 8px; }
   .place { font: 700 24px/1.15 var(--font-display); flex: 1; }
   .wait { font: 600 18px var(--font-display); font-variant-numeric: tabular-nums; color: var(--text-2); }
@@ -248,6 +248,6 @@
   .ready-h { margin: 8px 0 0; }
   .kready { display: flex; flex-direction: column; gap: 6px; }
   .rcard { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 8px 12px; }
-  .kstart { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 0; background: color-mix(in srgb, var(--bg) 92%, transparent); color: var(--text); font: inherit; font-size: 20px; cursor: pointer; }
+  .kstart { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 0; background: var(--bg); background: color-mix(in srgb, var(--bg) 92%, transparent); color: var(--text); font: inherit; font-size: 20px; cursor: pointer; }
   .kstart span { color: var(--text-2); font-size: 15px; }
 </style>

@@ -308,6 +308,7 @@ p {
   display: none !important;
 }
 ::selection {
+  background: var(--surface-hover);
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
@@ -346,6 +347,7 @@ p {
   font-weight: 500;
 }
 .btn:hover {
+  background: var(--control);
   background: color-mix(in srgb, var(--control) 70%, var(--surface-hover));
   filter: brightness(0.985);
 }
@@ -409,6 +411,7 @@ html[data-os='mac'] .btn {
   font-weight: 400;
 }
 html[data-os='mac'] .btn.primary {
+  background: linear-gradient(180deg, var(--accent), var(--accent));
   background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent));
 }
 
@@ -434,10 +437,13 @@ html[data-os='windows'] .field:focus {
   background: var(--surface);
 }
 html[data-os='mac'] .field:focus {
+  box-shadow: 0 0 0 3.5px var(--accent);
   box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
 }
 html[data-os='linux'] .field:focus {
+  box-shadow: 0 0 0 2px var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 label.lbl {
@@ -852,6 +858,7 @@ html[data-os='windows'] .dialog > footer .btn {
 html[data-os='mac'] .toast {
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 85%, transparent);
 }
 

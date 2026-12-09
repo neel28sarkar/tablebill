@@ -28,6 +28,7 @@
     z-index: 95;
     border-radius: 10px;
     border: 3px solid var(--accent);
+    box-shadow: 0 0 0 6px var(--accent);
     box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 30%, transparent);
     pointer-events: none;
     animation: pulse 0.8s ease-in-out 3;

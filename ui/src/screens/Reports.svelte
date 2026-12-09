@@ -338,6 +338,7 @@
     left: 0;
     top: 6px;
     bottom: 6px;
+    background: var(--surface-hover);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
     border-radius: 0 4px 4px 0;
     pointer-events: none;

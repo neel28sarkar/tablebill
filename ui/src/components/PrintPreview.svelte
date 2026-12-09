@@ -63,6 +63,7 @@
     max-height: 62vh;
     overflow: auto;
     padding: 12px;
+    background: var(--surface-hover);
     background: color-mix(in srgb, var(--text) 6%, transparent);
     border-radius: var(--r-md);
     align-self: stretch;
