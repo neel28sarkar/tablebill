@@ -176,9 +176,11 @@ jobs:
         if: ${{ !matrix.win7 }}
         with:
           targets: ${{ matrix.dir == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         if: ${{ matrix.win7 }}
         with:
+          # Pinned: nightly-2026-12-08 has a Windows 7 link bug (core::os::windows::__fastfail).
+          toolchain: nightly-2026-11-25
           components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:

@@ -69,8 +69,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # Pinned: nightly-2026-12-08 has a Windows 7 link bug (core::os::windows::__fastfail).
+          toolchain: nightly-2026-11-25
           components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:
