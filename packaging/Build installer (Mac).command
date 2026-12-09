@@ -8,12 +8,22 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/Source"
 WORK="$HOME/.tablebill-build"
 OUT="$HERE/Installers"
+# Everything shown here is also saved in build-log.txt next to this file.
+exec > >(tee "$HERE/build-log.txt") 2>&1
 echo ""
 echo "  TableBill — building the Mac installer"
 echo "  ======================================"
 echo ""
 
 if [ ! -d "$SRC" ]; then echo "The Source folder is missing next to this file."; read -p "Press Return to close."; exit 1; fi
+
+# The build needs about 5 GB of free space while it runs (it is all removed at the end).
+FREE_GB=$(df -g "$HOME" | awk 'NR==2 {print $4}')
+if [ "${FREE_GB:-0}" -lt 6 ]; then
+  echo "Your Mac has only ${FREE_GB} GB free. The build needs about 6 GB while it runs."
+  echo "Empty the Bin or remove some large files, then run this again."
+  read -p "Press Return to close."; exit 1
+fi
 
 # 1. Apple's command line tools
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -62,6 +72,12 @@ mkdir -p "$OUT"
 DMG=$(ls "$WORK/target/universal-apple-darwin/release/bundle/dmg/"*.dmg | head -1)
 VER=$(basename "$DMG" | sed -E 's/TableBill_([0-9.]+)_.*/\1/')
 cp "$DMG" "$OUT/$(date +%Y-%m-%d)_TableBill_${VER}_Mac-universal.dmg"
+# Also keep the ready app itself, so it can be tried straight away.
+APP=$(ls -d "$WORK/target/universal-apple-darwin/release/bundle/macos/"*.app | head -1)
+rm -rf "$OUT/TableBill.app"; ditto "$APP" "$OUT/TableBill.app"
+
+echo "Removing the temporary build files (about 4-5 GB)…"
+rm -rf "$WORK/target" "$WORK/src/ui/node_modules" "$WORK/src/apps/desktop/node_modules"
 echo ""
 echo "  Done! The installer is in: $OUT"
 open "$OUT"
