@@ -89,9 +89,31 @@ pub fn has_data(dir: &Path) -> bool {
 }
 
 pub fn same_dir(a: &Path, b: &Path) -> bool {
-    let ca = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
-    let cb = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
-    ca == cb
+    canonical(a) == canonical(b)
+}
+
+/// The real path, even for a folder that doesn't exist yet: the nearest
+/// existing folder is resolved (/tmp → /private/tmp on a Mac, short 8.3
+/// names on Windows) and the rest is added back.
+pub fn canonical(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = cur.canonicalize() {
+            let mut out = c;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
 }
 
 /// The database files of a data folder (with SQLite's side files).
@@ -139,13 +161,7 @@ pub fn check_new_dir(new_dir: &Path, current: &Path) -> Result<()> {
     if same_dir(new_dir, current) {
         return Err(Error::invalid("TableBill already keeps its data there"));
     }
-    let cur = current
-        .canonicalize()
-        .unwrap_or_else(|_| current.to_path_buf());
-    let new = new_dir
-        .canonicalize()
-        .unwrap_or_else(|_| new_dir.to_path_buf());
-    if new.starts_with(&cur) {
+    if canonical(new_dir).starts_with(canonical(current)) {
         return Err(Error::invalid(
             "Choose a folder outside the current data folder",
         ));
@@ -176,6 +192,24 @@ mod tests {
         assert!(check_new_dir(Path::new("relative/dir"), &cur).is_err());
         fs::write(new.join(DB_FILE), b"x").unwrap();
         assert!(check_new_dir(&new, &cur).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A folder reached through a link (like /tmp → /private/tmp on a Mac)
+    /// is still recognised as inside the current data folder.
+    #[cfg(unix)]
+    #[test]
+    fn sees_through_links() {
+        let base = std::env::temp_dir().join(format!("tb-link-{}", std::process::id()));
+        let real = base.join("real");
+        let cur = real.join("current");
+        fs::create_dir_all(&cur).unwrap();
+        std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+        let via_link = base.join("alias").join("current");
+        assert!(check_new_dir(&via_link.join("inside"), &cur).is_err());
+        assert!(check_new_dir(&cur.join("inside"), &via_link).is_err());
+        assert!(same_dir(&via_link, &cur));
+        assert!(check_new_dir(&base.join("alias").join("other"), &cur).is_ok());
         let _ = fs::remove_dir_all(&base);
     }
 }
