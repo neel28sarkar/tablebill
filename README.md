@@ -124,7 +124,7 @@ How the code is organised: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Contributing
 
-Bug reports, translations, printer reports and code are all welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: see [SECURITY.md](SECURITY.md); please don't open a public issue for those.
+Bug reports, translations, printer reports and code are all welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: see [SECURITY.md](SECURITY.md); please don't open a public issue for those. Windows code signing: see the [code signing policy](docs/CODE-SIGNING.md).
 
 ## License
 

@@ -19,7 +19,7 @@ use crate::receipt::{self, KotLine, Receipt};
 use crate::settings::Settings;
 use crate::{db, security, Error, Result};
 
-const DB_FILE: &str = "tablebill.db";
+use crate::location::DB_FILE;
 
 /// Who is doing something. Every change is written to the audit log with this.
 #[derive(Debug, Clone, Serialize)]
@@ -309,6 +309,25 @@ const BILL_SELECT: &str =
     "SELECT b.*, u.name AS created_by_name FROM bills b LEFT JOIN users u ON u.id = b.created_by";
 
 /// Can TableBill create this folder and write a file in it?
+/// Is a daily backup due? It is when no backup was made since the most
+/// recent backup time (today's, or yesterday's if today's hasn't come yet).
+pub fn backup_due(
+    last: Option<chrono::NaiveDateTime>,
+    now: chrono::NaiveDateTime,
+    at: chrono::NaiveTime,
+) -> bool {
+    let today = now.date().and_time(at);
+    let latest = if now >= today {
+        today
+    } else {
+        today - chrono::Duration::days(1)
+    };
+    match last {
+        None => true,
+        Some(l) => l < latest,
+    }
+}
+
 pub fn check_folder_writable(dir: &std::path::Path) -> std::io::Result<()> {
     if !dir.is_absolute() {
         return Err(std::io::Error::new(
@@ -343,11 +362,48 @@ fn clean_name(s: &str, what: &str, max: usize) -> Result<String> {
 impl Store {
     // ======================= opening =======================
 
-    /// Default data folder for this computer.
+    /// The data folder to open: the one the owner chose, or the standard one.
     pub fn default_data_dir() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("TableBill")
+        crate::location::resolve()
+    }
+
+    /// Copy the live data to another folder and check the copy opens with
+    /// the same bills. A backup is made first. Returns the store for the new
+    /// folder; the caller switches to it and then removes the old copy.
+    pub fn copy_to(&self, new_dir: &Path) -> Result<Store> {
+        crate::location::check_new_dir(new_dir, &self.data_dir)?;
+        std::fs::create_dir_all(new_dir)
+            .map_err(|e| Error::invalid(format!("Can't use that folder: {e}")))?;
+        check_folder_writable(new_dir)?;
+        self.backup_now()?;
+        let count = |db: &Connection| -> Result<(i64, i64, i64)> {
+            Ok(db.query_row(
+                "SELECT (SELECT count(*) FROM bills), (SELECT count(*) FROM orders), (SELECT count(*) FROM audit_log)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        };
+        let before = count(&self.db())?;
+        let dest = new_dir.join(DB_FILE);
+        let result = (|| -> Result<Store> {
+            db::backup_to(&self.db(), &dest, &self.key)?;
+            let loc = keystore::store(new_dir, &self.key)?;
+            let store = Self::open_with_key(new_dir, self.key.clone(), loc)?;
+            let after = count(&store.db())?;
+            if after.0 != before.0 || after.1 != before.1 || after.2 < before.2 {
+                return Err(Error::Other(
+                    "The copy in the new folder did not match. Nothing was changed".into(),
+                ));
+            }
+            Ok(store)
+        })();
+        if result.is_err() {
+            for f in crate::location::data_files(new_dir) {
+                let _ = std::fs::remove_file(f);
+            }
+            keystore::forget(new_dir);
+        }
+        result
     }
 
     pub fn open(data_dir: &Path) -> Result<OpenOutcome> {
@@ -450,6 +506,11 @@ impl Store {
                 });
             }
         }
+    }
+
+    /// Record something done outside the store (e.g. the data folder moved).
+    pub fn log_event(&self, a: &Actor, action: &str, detail: impl Into<String>) -> Result<()> {
+        Self::audit(&self.db(), a, action, detail)
     }
 
     fn audit(db: &Connection, a: &Actor, action: &str, detail: impl Into<String>) -> Result<()> {
@@ -2623,8 +2684,11 @@ impl Store {
         Ok(path)
     }
 
+    /// The daily backup, at the time set in Settings (the closing time).
+    /// If TableBill was closed at that time, it is made as soon as it opens.
     pub fn daily_backup_if_due(&self) -> Result<Option<PathBuf>> {
-        if !self.settings().backup.daily {
+        let s = self.settings();
+        if !s.backup.daily || !self.is_setup()? {
             return Ok(None);
         }
         let last: Option<String> = self
@@ -2635,12 +2699,12 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        if last
-            .as_deref()
-            .map(|l| l.starts_with(&today))
-            .unwrap_or(false)
-        {
+        let last = last
+            .and_then(|l| chrono::DateTime::parse_from_rfc3339(&l).ok())
+            .map(|t| t.with_timezone(&chrono::Local).naive_local());
+        let at = chrono::NaiveTime::parse_from_str(s.backup.time.trim(), "%H:%M")
+            .unwrap_or_else(|_| chrono::NaiveTime::from_hms_opt(23, 0, 0).unwrap());
+        if !backup_due(last, chrono::Local::now().naive_local(), at) {
             return Ok(None);
         }
         self.backup_now().map(Some)

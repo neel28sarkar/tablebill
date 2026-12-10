@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+- **Choose where the live data is kept**, during first-time setup and in Settings → Backup & security (**Move…**). TableBill backs up, copies, checks the copy, switches over and removes the old copy. If the chosen folder is missing at start (drive not plugged in), it waits and says so instead of starting empty.
+- **Choose the backup folder during setup** too (it was in Settings only).
+- **Daily backup at a set time** — your closing time (11 pm by default). If TableBill isn't open then, it backs up as soon as it opens next. Also backs up when the day is closed (can be switched off). Before, the daily backup ran at the first bill of the day, before that day's sales.
+- Windows code signing through SignPath Foundation's free open-source programme is set up in the release workflow; it switches on once the project is approved. Policy: docs/CODE-SIGNING.md.
+
 ## 0.2.1
 - **Windows 7, 8 and 32-bit Windows:** the web app now runs there (programs made for Windows 7/8, 64-bit and 32-bit; the launcher picks the right one). Use Chrome 109+ or Firefox 115+.
 - The download page sees Windows 7/8 or 32-bit Windows and offers the web app with simple steps; the Windows installer explains the same if it is opened there, instead of failing.

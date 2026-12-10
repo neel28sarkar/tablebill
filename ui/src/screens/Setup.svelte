@@ -6,6 +6,8 @@
   import { printReceipt } from '../lib/print';
   import Icon from '../components/Icon.svelte';
   import Switch from '../components/Switch.svelte';
+  import FolderPicker from '../components/FolderPicker.svelte';
+  import { app } from '../lib/app.svelte';
 
   let { ondone }: { ondone: (token: string) => void } = $props();
 
@@ -37,6 +39,12 @@
   let gstRate = $state('5');
   let gstin = $state('');
   let qrMsg = $state('');
+  // Where the data and the daily backups go (empty = the standard places).
+  let dataFolder = $state('');
+  let backupFolder = $state('');
+  let backupTime = $state('23:00');
+  let picking = $state<'' | 'data' | 'backup'>('');
+  let movingData = $state(false);
 
   const pinOk = $derived(/^\d{4,8}$/.test(pin) && pin === pin2);
 
@@ -100,7 +108,15 @@
       s.business.country = 'India';
       s.features.dine_in_enabled = serve !== 'takeaway';
       s.features.takeaway_enabled = serve !== 'tables';
+      s.backup.daily = true;
+      s.backup.time = backupTime || '23:00';
+      if (backupFolder) s.backup.folder = backupFolder;
       await api.put('/settings', s);
+      if (dataFolder) {
+        movingData = true;
+        await api.post('/system/data-folder', { folder: dataFolder });
+        movingData = false;
+      }
       if (serve !== 'takeaway') {
         for (const x of sizes) {
           const n = Math.min(200, Math.max(0, Math.floor(Number(x.count) || 0)));
@@ -112,6 +128,7 @@
       fail(e);
     } finally {
       busy = false;
+      movingData = false;
     }
   }
 </script>
@@ -200,13 +217,55 @@
             <label class="lbl"><span>GSTIN (needed to charge GST)</span><input class="field mono" bind:value={gstin} maxlength="15" placeholder="15 characters" /></label>
           </div>
         {/if}
-        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={busy || (gst && gstin.trim().length !== 15)} onclick={finish}>Start using TableBill</button></div>
+        <div class="lbl">
+          <span>Your data and daily backups</span>
+          <div class="card pad stack folders">
+            <div class="folder">
+              <div class="grow"><b>Live data</b> (bills, menu, settings)<br /><span class="mono small muted">{dataFolder || app.status?.data_dir || 'Standard place on this computer'}</span></div>
+              <button class="btn" onclick={() => (picking = 'data')}><Icon name="folder" />Change…</button>
+              {#if dataFolder}<button class="btn ghost" onclick={() => (dataFolder = '')}>Standard</button>{/if}
+            </div>
+            <div class="folder">
+              <div class="grow"><b>Daily backups</b> (encrypted)<br /><span class="mono small muted">{backupFolder || 'Documents › TableBill › Backups'}</span></div>
+              <button class="btn" onclick={() => (picking = 'backup')}><Icon name="folder" />Change…</button>
+              {#if backupFolder}<button class="btn ghost" onclick={() => (backupFolder = '')}>Standard</button>{/if}
+            </div>
+            <label class="folder">
+              <div class="grow"><b>Back up every day at</b><br /><span class="small muted">Your closing time works well.</span></div>
+              <input class="field" type="time" bind:value={backupTime} style="width:auto" />
+            </label>
+          </div>
+          <span class="hint">The standard places are fine for most. A backup folder in OneDrive or Google Drive, or on a pen drive, keeps a copy safe if this computer breaks. You can change all of this later in Settings → Backup &amp; security.</span>
+        </div>
+        <div class="row"><span class="spacer"></span><button class="btn primary big" disabled={busy || (gst && gstin.trim().length !== 15)} onclick={finish}>{#if movingData}<span class="spinner small"></span>Moving data…{:else}Start using TableBill{/if}</button></div>
       </div>
     {/if}
   </div>
 </div>
 
+{#if picking}
+  <FolderPicker
+    title={picking === 'data' ? 'Where should TableBill keep its live data?' : 'Where should the daily backups be saved?'}
+    start={picking === 'data' ? dataFolder : backupFolder}
+    onclose={() => (picking = '')}
+    onpick={(p) => {
+      if (picking === 'data') dataFolder = p;
+      else backupFolder = p;
+      picking = '';
+    }}
+  />
+{/if}
+
 <style>
+  .folders {
+    gap: 10px;
+  }
+  .folder {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .wrap {
     min-height: 100%;
     display: grid;

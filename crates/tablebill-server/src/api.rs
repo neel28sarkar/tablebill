@@ -218,6 +218,15 @@ pub fn router(state: Shared) -> Router {
         .route("/system/open", post(system_open))
         .route("/system/reveal", post(system_reveal))
         .route("/system/folders", get(list_folders).post(create_folder))
+        .route(
+            "/system/data-folder",
+            get(data_folder_info).post(move_data_folder),
+        )
+        .route("/system/data-folder/retry", post(data_folder_retry))
+        .route(
+            "/system/data-folder/standard",
+            post(data_folder_use_standard),
+        )
         .nest("/v1", ext::router());
 
     Router::new()
@@ -414,6 +423,10 @@ struct Status {
     lan_urls: Vec<String>,
     key_location: Option<tablebill_core::keystore::KeyLocation>,
     data_dir: Option<String>,
+    /// This computer: the chosen data folder is missing (drive not plugged in).
+    data_missing: Option<String>,
+    /// The data is being moved to another folder: wait a moment.
+    moving: bool,
     /// For phones: "approved" | "pending" | "none". The main computer: "not_needed".
     device: &'static str,
     /// Encrypted addresses (https) for phones; `lan_urls` are the set-up addresses.
@@ -485,10 +498,21 @@ async fn status(
         },
         key_location: if local { key_location } else { None },
         data_dir: if local {
-            Some(state.config.data_dir.to_string_lossy().to_string())
+            Some(state.data_dir().to_string_lossy().to_string())
         } else {
             None
         },
+        data_missing: if local {
+            state
+                .data_missing
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+        } else {
+            None
+        },
+        moving: state.moving_now.load(std::sync::atomic::Ordering::SeqCst),
         device,
         secure_urls: if lan {
             net::secure_urls(state.port)
@@ -544,7 +568,7 @@ async fn recover(
         return Err(ApiError(Error::Conflict("TableBill is not locked".into())));
     }
     state.limiter.check(peer.ip())?;
-    let dir = state.config.data_dir.clone();
+    let dir = state.data_dir();
     match run(move || Store::open_with_recovery_key(&dir, &b.recovery_key)).await {
         Ok(store) => {
             state.limiter.success(peer.ip());
@@ -2281,4 +2305,177 @@ async fn create_folder(u: User, Json(b): Json<NewFolderReq>) -> R<Value> {
     })
     .await?;
     Ok(Json(json!({ "path": dir.to_string_lossy() })))
+}
+
+// ---------------------------------------------------------------- data folder
+
+#[derive(Serialize)]
+struct DataFolderInfo {
+    /// Where the live data is now.
+    current: String,
+    /// The standard place for this system.
+    standard: String,
+    /// The owner chose a folder (not the standard one).
+    chosen: bool,
+    /// Started with --data-dir: change the launcher instead.
+    fixed: bool,
+}
+
+async fn data_folder_info(State(state): State<Shared>, u: User) -> R<DataFolderInfo> {
+    if !u.local || !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let current = state.data_dir();
+    let standard = tablebill_core::location::standard_dir();
+    Ok(Json(DataFolderInfo {
+        chosen: !tablebill_core::location::same_dir(&current, &standard),
+        current: current.to_string_lossy().to_string(),
+        standard: standard.to_string_lossy().to_string(),
+        fixed: state.config.data_dir_fixed,
+    }))
+}
+
+#[derive(Deserialize)]
+struct MoveFolderReq {
+    /// The new folder; empty = the standard place.
+    #[serde(default)]
+    folder: String,
+}
+
+/// Move the live data to another folder: back up, copy, check the copy,
+/// switch to it, then remove the old copy. Screens wait for a moment.
+async fn move_data_folder(
+    State(state): State<Shared>,
+    u: User,
+    Json(b): Json<MoveFolderReq>,
+) -> R<DataFolderInfo> {
+    if !u.local || !u.actor.is_owner() {
+        return Err(ApiError(Error::Forbidden));
+    }
+    if state.config.data_dir_fixed {
+        return Err(ApiError(Error::invalid(
+            "This TableBill was started with a data folder on its command line. Change it there",
+        )));
+    }
+    if u.practice() {
+        return Err(ApiError(Error::invalid("Leave practice mode first")));
+    }
+    let actor = u.actor.clone();
+    drop(u);
+    let new_dir = if b.folder.trim().is_empty() {
+        tablebill_core::location::standard_dir()
+    } else {
+        std::path::PathBuf::from(b.folder.trim())
+    };
+    let _guard = state.moving.lock().await;
+    use std::sync::atomic::Ordering;
+    // Stop new work on the old copy, so nothing written now can be lost.
+    let old = state.store.write().unwrap().take();
+    let Some(old) = old else {
+        return Err(ApiError(Error::Conflict("TableBill is locked".into())));
+    };
+    state.moving_now.store(true, Ordering::SeqCst);
+    *state.practice.write().unwrap() = None;
+    // Let requests already running finish (up to 5 seconds).
+    for _ in 0..50 {
+        if Arc::strong_count(&old) <= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let old2 = old.clone();
+    let dir2 = new_dir.clone();
+    let copied = run(move || old2.copy_to(&dir2)).await;
+    let new_store = match copied {
+        Ok(s) => s,
+        Err(e) => {
+            *state.store.write().unwrap() = Some(old);
+            state.moving_now.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    if let Err(e) = tablebill_core::location::set_chosen(Some(&new_dir)) {
+        // Can't remember the new place: stay where we were.
+        drop(new_store);
+        for f in tablebill_core::location::data_files(&new_dir) {
+            let _ = std::fs::remove_file(f);
+        }
+        tablebill_core::keystore::forget(&new_dir);
+        *state.store.write().unwrap() = Some(old);
+        state.moving_now.store(false, Ordering::SeqCst);
+        return Err(ApiError(e));
+    }
+    let old_dir = old.data_dir().to_path_buf();
+    let detail = format!("{} → {}", old_dir.display(), new_dir.display());
+    *state.data_dir.write().unwrap() = new_dir.clone();
+    let store = crate::attach_store(&state, new_store);
+    state.moving_now.store(false, Ordering::SeqCst);
+    let _ = run(move || store.log_event(&actor, "system.data_folder", detail)).await;
+    drop(old);
+    let _ = run(move || {
+        tablebill_core::location::remove_old_copy(&old_dir);
+        tablebill_core::keystore::forget(&old_dir);
+        Ok(())
+    })
+    .await;
+    let current = state.data_dir();
+    let standard = tablebill_core::location::standard_dir();
+    Ok(Json(DataFolderInfo {
+        chosen: !tablebill_core::location::same_dir(&current, &standard),
+        current: current.to_string_lossy().to_string(),
+        standard: standard.to_string_lossy().to_string(),
+        fixed: false,
+    }))
+}
+
+/// The chosen data folder was missing at start: try again (drive plugged in).
+async fn data_folder_retry(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> R<Value> {
+    if !is_local(&peer) {
+        return Err(ApiError(Error::Forbidden));
+    }
+    let Some(dir) = state.data_missing.read().unwrap().clone() else {
+        return Ok(ok());
+    };
+    if !tablebill_core::location::has_data(&dir) {
+        return Err(ApiError(Error::invalid(format!(
+            "Still can't find TableBill's data in {}. Plug in the drive or check the folder",
+            dir.display()
+        ))));
+    }
+    open_data_dir(&state, dir).await
+}
+
+/// The chosen data folder is gone for good: use the standard place instead.
+/// The data there is opened if any; otherwise TableBill starts fresh (set up
+/// again, then restore a backup).
+async fn data_folder_use_standard(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> R<Value> {
+    if !is_local(&peer) {
+        return Err(ApiError(Error::Forbidden));
+    }
+    if state.data_missing.read().unwrap().is_none() {
+        return Err(ApiError(Error::Conflict(
+            "Use Settings → Backup & security → Data folder to move the data".into(),
+        )));
+    }
+    run(|| tablebill_core::location::set_chosen(None)).await?;
+    let dir = tablebill_core::location::standard_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError(Error::Other(e.to_string())))?;
+    open_data_dir(&state, dir).await
+}
+
+async fn open_data_dir(state: &Shared, dir: std::path::PathBuf) -> R<Value> {
+    let d = dir.clone();
+    let outcome = run(move || Store::open(&d)).await?;
+    *state.data_dir.write().unwrap() = dir;
+    *state.data_missing.write().unwrap() = None;
+    if let tablebill_core::store::OpenOutcome::Ready(s) = outcome {
+        crate::attach_store(state, *s);
+    }
+    Ok(ok())
 }

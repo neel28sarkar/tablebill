@@ -13,12 +13,16 @@ Settings → **People & PINs**. **Owners** can change settings and the menu, can
 
 ![Backup](img/24-backup.jpg)
 
-1. **Daily backup** — on by default. Backups are encrypted.
+1. **Daily backup** — on by default. Backups are encrypted and hold everything: bills, menu, settings, staff, bookings and day closings.
+    - **Back up every day at** — choose your **closing time** (11:00 pm to start with). If TableBill isn't open at that time, it backs up as soon as it opens next.
+    - **Also back up when the day is closed** — on by default.
 2. **Backups are saved in** — press **Choose folder…** to pick where backups go: Documents, a pen drive, or a **OneDrive / Google Drive / iCloud** folder, so a copy survives even if the computer breaks. Backups are encrypted, so a cloud copy is safe. Press **Save**.
-3. **PDFs, reports and Tally files are saved in** — the same, for files TableBill saves.
-4. **Back up now** and **Open folder**.
-5. **Restore** — replaces all data with a backup. A backup of the current data is made first.
-6. **Recovery key** — enter your PIN to see it again.
+3. **Live data is kept in** — where TableBill keeps its working data (bills, menu, settings). It starts in the standard place on the computer. Press **Move…** to keep it somewhere else, for example a **D: drive**: TableBill makes a backup, copies everything, checks the copy, switches over and removes the old copy. Phones pause for a few seconds. **Move back to standard** undoes it.
+    - If the chosen folder is on a drive that isn't plugged in when TableBill starts, it says so and waits. Plug the drive in and press **Try again**. Nothing is lost or replaced.
+4. **PDFs, reports and Tally files are saved in** — the same, for files TableBill saves.
+5. **Back up now** and **Open folder**.
+6. **Restore** — replaces all data with a backup. A backup of the current data is made first.
+7. **Recovery key** — enter your PIN to see it again.
 
 ## Moving to a new computer
 

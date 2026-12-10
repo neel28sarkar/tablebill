@@ -12,7 +12,7 @@ use tablebill_core::{Error, Store};
 use crate::{api::ApiError, AppState};
 
 fn dir(state: &AppState) -> std::path::PathBuf {
-    state.config.data_dir.join("practice")
+    state.data_dir().join("practice")
 }
 
 /// Open the practice data (making it on first use) and return its store.

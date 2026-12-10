@@ -27,7 +27,7 @@ The computer asks this only once; after that TableBill opens like any other app.
 
 1. **Your restaurant and PIN** — type the restaurant name, your name and a 4–8 digit PIN. You will use this PIN to open TableBill.
 2. **Your recovery key** — TableBill encrypts your data. Write down or print the recovery key and keep it safe. It is needed to open your data on a new computer. **Nobody can recover it for you.**
-3. **Quick setup** — **how you serve** (tables and takeaway, **takeaway only** with no tables, or tables only), how many **2-, 4-, 6- and 8-chair tables** you have, paper width, your UPI ID and GST. Everything can be changed later.
+3. **Quick setup** — **how you serve** (tables and takeaway, **takeaway only** with no tables, or tables only), how many **2-, 4-, 6- and 8-chair tables** you have, paper width, your UPI ID and GST. Then **where your data and daily backups go** and the **backup time** (your closing time). The standard places are fine for most; a backup folder in OneDrive, Google Drive or on a pen drive keeps a copy safe if the computer breaks. Everything can be changed later.
 
 > **No GSTIN? No problem.** A GSTIN is optional. TableBill works fully without one and prints a plain **BILL**. Switch on GST only if you are GST-registered — then the bill prints as a **TAX INVOICE** with your GSTIN.
 

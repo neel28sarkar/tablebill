@@ -28,6 +28,7 @@ async fn main() {
     let mut cfg = ServerConfig::default();
     if let Ok(d) = std::env::var("TABLEBILL_DATA_DIR") {
         cfg.data_dir = PathBuf::from(d);
+        cfg.data_dir_fixed = true;
     }
     let mut open_browser = false;
     let mut args = std::env::args().skip(1);
@@ -39,7 +40,10 @@ async fn main() {
                     .and_then(|p| p.parse().ok())
                     .unwrap_or_else(|| usage())
             }
-            "--data-dir" => cfg.data_dir = PathBuf::from(args.next().unwrap_or_else(|| usage())),
+            "--data-dir" => {
+                cfg.data_dir = PathBuf::from(args.next().unwrap_or_else(|| usage()));
+                cfg.data_dir_fixed = true;
+            }
             "--lan" => cfg.force_lan = true,
             "--open" => open_browser = true,
             _ => usage(),

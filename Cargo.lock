@@ -4432,7 +4432,7 @@ dependencies = [
 
 [[package]]
 name = "tablebill-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4459,7 +4459,7 @@ dependencies = [
 
 [[package]]
 name = "tablebill-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "tablebill-server",
  "tauri",
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "tablebill-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -34,6 +34,9 @@ pub const DEFAULT_PORT: u16 = 8765;
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub data_dir: PathBuf,
+    /// The data folder was given on the command line (--data-dir or
+    /// TABLEBILL_DATA_DIR): it can't be changed from Settings.
+    pub data_dir_fixed: bool,
     /// Preferred port; the next free one is used if it is taken.
     pub port: u16,
     /// Also listen on the local network straight away (otherwise follows the setting).
@@ -44,6 +47,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             data_dir: Store::default_data_dir(),
+            data_dir_fixed: false,
             port: DEFAULT_PORT,
             force_lan: false,
         }
@@ -60,6 +64,14 @@ pub(crate) struct AppState {
     pub lan: Mutex<net::LanListeners>,
     /// Practice (training) data, opened when someone starts practice mode.
     pub practice: RwLock<Option<Arc<Store>>>,
+    /// The live data folder (can change while running: Settings → Data folder).
+    pub data_dir: RwLock<PathBuf>,
+    /// The chosen data folder is missing (e.g. an external drive not plugged in).
+    pub data_missing: RwLock<Option<PathBuf>>,
+    /// One folder move at a time.
+    pub moving: tokio::sync::Mutex<()>,
+    /// A move is running: screens show "please wait".
+    pub moving_now: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) type Shared = Arc<AppState>;
@@ -67,6 +79,9 @@ pub(crate) type Shared = Arc<AppState>;
 impl AppState {
     pub fn store(&self) -> Option<Arc<Store>> {
         self.store.read().unwrap().clone()
+    }
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.read().unwrap().clone()
     }
 }
 
@@ -135,7 +150,15 @@ impl Running {
 
 /// Start the server on the current Tokio runtime. Returns once it is listening.
 pub async fn start(config: ServerConfig) -> std::io::Result<Running> {
-    std::fs::create_dir_all(&config.data_dir)?;
+    tablebill_core::location::finish_clean_up();
+    // A chosen folder that has gone missing (drive unplugged, folder moved):
+    // wait for it rather than quietly starting with empty data.
+    let missing = !config.data_dir_fixed
+        && tablebill_core::location::chosen_dir().is_some()
+        && !tablebill_core::location::has_data(&config.data_dir);
+    if !missing {
+        std::fs::create_dir_all(&config.data_dir)?;
+    }
     let listener = bind_local(config.port).await?;
     let addr = listener.local_addr()?;
     let (events, _) = broadcast::channel(256);
@@ -147,15 +170,39 @@ pub async fn start(config: ServerConfig) -> std::io::Result<Running> {
         limiter: auth::RateLimiter::default(),
         lan: Mutex::new(net::LanListeners::default()),
         practice: RwLock::new(None),
+        data_dir: RwLock::new(config.data_dir.clone()),
+        data_missing: RwLock::new(missing.then(|| config.data_dir.clone())),
+        moving: tokio::sync::Mutex::new(()),
+        moving_now: std::sync::atomic::AtomicBool::new(false),
     });
-    match Store::open(&config.data_dir) {
-        Ok(OpenOutcome::Ready(s)) => {
-            attach_store(&state, *s);
+    if missing {
+        tracing::warn!(
+            "data folder {} is missing: waiting",
+            config.data_dir.display()
+        );
+    } else {
+        match Store::open(&config.data_dir) {
+            Ok(OpenOutcome::Ready(s)) => {
+                attach_store(&state, *s);
+            }
+            Ok(OpenOutcome::NeedsRecoveryKey) => {
+                tracing::warn!("data is locked: waiting for the recovery key");
+            }
+            Err(e) => return Err(std::io::Error::other(format!("could not open data: {e}"))),
         }
-        Ok(OpenOutcome::NeedsRecoveryKey) => {
-            tracing::warn!("data is locked: waiting for the recovery key");
-        }
-        Err(e) => return Err(std::io::Error::other(format!("could not open data: {e}"))),
+    }
+    // The daily backup at the time set in Settings (checked every minute).
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                if let Some(s) = state.store() {
+                    let _ = tokio::task::spawn_blocking(move || s.daily_backup_if_due()).await;
+                }
+            }
+        });
     }
 
     let app = api::router(state.clone());

@@ -15,6 +15,7 @@ pub mod error;
 pub mod escpos;
 pub mod events;
 pub mod keystore;
+pub mod location;
 pub mod mail;
 pub mod model;
 pub mod money;

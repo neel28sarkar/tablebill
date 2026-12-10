@@ -269,11 +269,48 @@ jobs:
           gh release upload "$TAG" "$OUT" --clobber
 
   # ---------------------------------------------------------------- publish
+  # ------------------------------------------------------- Windows signing
+  # Free code signing for open-source projects from SignPath Foundation
+  # (docs/CODE-SIGNING.md). Off until the project is approved: then set the
+  # repository variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG and
+  # SIGNPATH_POLICY_SLUG and the secret SIGNPATH_API_TOKEN (docs/RELEASING.md).
+  sign-windows:
+    name: Sign the Windows installers
+    needs: [create, desktop]
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Get the unsigned installers from the draft release
+        run: |
+          mkdir unsigned
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D unsigned -p '*-setup.exe' -p '*.msi'
+          ls -l unsigned
+      - id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: unsigned/*
+          if-no-files-found: error
+      - uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Put the signed installers on the release
+        run: |
+          ls -l signed
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" signed/* --clobber
+
   publish:
     name: Publish the release
-    needs: [create, desktop, webapp]
-    # Only when every installer and the web app were built.
-    if: always() && needs.create.result == 'success' && needs.desktop.result == 'success' && needs.webapp.result == 'success'
+    needs: [create, desktop, webapp, sign-windows]
+    # Only when every installer and the web app were built (and signed, when
+    # signing is set up).
+    if: always() && needs.create.result == 'success' && needs.desktop.result == 'success' && needs.webapp.result == 'success' && (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

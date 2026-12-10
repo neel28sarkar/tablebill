@@ -1227,3 +1227,53 @@ fn table_bookings() {
         "no_show"
     );
 }
+
+#[test]
+fn backup_at_closing_time() {
+    use chrono::{NaiveDate, NaiveTime};
+    let at = NaiveTime::from_hms_opt(23, 0, 0).unwrap();
+    let t = |d: u32, h: u32, m: u32| {
+        NaiveDate::from_ymd_opt(2026, 12, d)
+            .unwrap()
+            .and_hms_opt(h, m, 0)
+            .unwrap()
+    };
+    // Never backed up: due.
+    assert!(crate::store::backup_due(None, t(10, 9, 0), at));
+    // Backed up last night at 23:00, now 22:59: not due yet.
+    assert!(!crate::store::backup_due(
+        Some(t(9, 23, 0)),
+        t(10, 22, 59),
+        at
+    ));
+    // 23:00 comes: due.
+    assert!(crate::store::backup_due(
+        Some(t(9, 23, 0)),
+        t(10, 23, 0),
+        at
+    ));
+    // PC was off at 23:00; opened next morning: due (catch-up).
+    assert!(crate::store::backup_due(
+        Some(t(9, 23, 0)),
+        t(11, 9, 30),
+        at
+    ));
+    // Already caught up this morning: not due again until 23:00.
+    assert!(!crate::store::backup_due(
+        Some(t(11, 9, 31)),
+        t(11, 15, 0),
+        at
+    ));
+    // A closing time after midnight (01:30) works the same way.
+    let late = NaiveTime::from_hms_opt(1, 30, 0).unwrap();
+    assert!(!crate::store::backup_due(
+        Some(t(10, 1, 31)),
+        t(10, 23, 59),
+        late
+    ));
+    assert!(crate::store::backup_due(
+        Some(t(10, 1, 31)),
+        t(11, 1, 30),
+        late
+    ));
+}

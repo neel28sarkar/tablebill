@@ -161,7 +161,7 @@
   }
 
   // ---------- folders ----------
-  let picking = $state<'' | 'backup' | 'export'>('');
+  let picking = $state<'' | 'backup' | 'export' | 'data'>('');
 
   // ---------- people ----------
   let users = $state<any[]>([]);
@@ -196,8 +196,27 @@
   let keyPin = $state('');
   let shownKey = $state('');
   let restoreName = $state<string | null>(null);
+  // Where the live data is kept (this computer only).
+  let dataFolder = $state<{ current: string; standard: string; chosen: boolean; fixed: boolean } | null>(null);
+  let moveTo = $state<string | null>(null);
+  let moving = $state(false);
   async function loadSecurity() {
     [backups, audit] = await Promise.all([api.get('/backups'), api.get('/audit?limit=200')]);
+    if (app.local) dataFolder = await api.get('/system/data-folder').catch(() => null);
+  }
+  async function moveData() {
+    if (moveTo === null) return;
+    moving = true;
+    try {
+      dataFolder = await api.post('/system/data-folder', { folder: moveTo });
+      toast('Data moved. TableBill now keeps it in the new folder.', 'ok');
+      moveTo = null;
+      loadSecurity();
+    } catch (e) {
+      fail(e);
+    } finally {
+      moving = false;
+    }
   }
   async function backupNow() {
     try {
@@ -796,7 +815,14 @@
       {/if}
       <div class="section-title">Backups</div>
       <div class="card pad stack">
-        <Switch bind:checked={s.backup.daily} label="Back up automatically every day" hint="Backups are encrypted. Copy them to a pen drive or cloud folder now and then." />
+        <Switch bind:checked={s.backup.daily} label="Back up automatically every day" hint="Backups are encrypted and include everything: bills, menu, settings, staff, bookings and day closings." />
+        {#if s.backup.daily}
+          <div class="grid2">
+            <label class="lbl"><span>Back up every day at</span><input class="field" type="time" bind:value={s.backup.time} />
+              <span class="hint">Your closing time works well. If TableBill isn't open then, it backs up as soon as it opens next.</span></label>
+            <div class="lbl"><span>&nbsp;</span><Switch bind:checked={s.backup.on_day_close} label="Also back up when the day is closed" /></div>
+          </div>
+        {/if}
         <div class="grid2">
           <div class="lbl"><span>Backups are saved in</span>
             <div class="row" style="gap:6px">
@@ -807,6 +833,16 @@
           </div>
           <label class="lbl"><span>Keep the last</span><input class="field" type="number" min="3" max="365" bind:value={s.backup.keep} /></label>
         </div>
+        {#if app.local && dataFolder}
+          <div class="lbl"><span>Live data (bills, menu, settings) is kept in</span>
+            <div class="row" style="gap:6px">
+              <input class="field mono small grow" value={dataFolder.current} readonly />
+              {#if !dataFolder.fixed}<button class="btn" onclick={() => (picking = 'data')}><Icon name="folder" />Move…</button>{/if}
+              {#if dataFolder.chosen && !dataFolder.fixed}<button class="btn ghost" onclick={() => (moveTo = '')}>Move back to standard</button>{/if}
+            </div>
+            <span class="hint">{dataFolder.fixed ? 'Set by the --data-dir option this TableBill was started with.' : dataFolder.chosen ? 'A folder you chose. Keep that drive connected while TableBill runs.' : 'The standard place on this computer. You can move it to another drive, for example D:.'}</span>
+          </div>
+        {/if}
         <div class="lbl"><span>PDFs, reports and Tally files are saved in</span>
           <div class="row" style="gap:6px">
             <input class="field mono small grow" bind:value={s.export_dir} placeholder="Documents/TableBill" readonly={app.local} />
@@ -913,16 +949,35 @@
 
 {#if picking}
   <FolderPicker
-    title={picking === 'backup' ? 'Where should backups be saved?' : 'Where should PDFs and reports be saved?'}
-    start={picking === 'backup' ? s.backup.folder : s.export_dir}
+    title={picking === 'backup' ? 'Where should backups be saved?' : picking === 'data' ? 'Where should TableBill keep its live data?' : 'Where should PDFs and reports be saved?'}
+    start={picking === 'backup' ? s.backup.folder : picking === 'data' ? '' : s.export_dir}
     onclose={() => (picking = '')}
     onpick={(p) => {
+      if (picking === 'data') {
+        moveTo = p;
+        picking = '';
+        return;
+      }
       if (picking === 'backup') s.backup.folder = p;
       else s.export_dir = p;
       picking = '';
       toast('Folder chosen. Press Save to keep it.', 'info');
     }}
   />
+{/if}
+
+{#if moveTo !== null}
+  <Dialog title="Move TableBill's data?" onclose={() => !moving && (moveTo = null)}>
+    <div class="stack">
+      <p>TableBill will move its live data to:</p>
+      <p class="mono" style="word-break:break-all"><b>{moveTo || dataFolder?.standard}</b>{moveTo ? '' : ' (the standard place)'}</p>
+      <p class="muted">It makes a backup first, copies everything, checks the copy, then switches over and removes the old copy. Phones and screens pause for a few seconds. Choose an empty folder on a drive that stays connected.</p>
+    </div>
+    {#snippet footer()}
+      <button class="btn" disabled={moving} onclick={() => (moveTo = null)}>Cancel</button>
+      <button class="btn primary" disabled={moving} onclick={moveData}>{#if moving}<span class="spinner small"></span>Moving…{:else}Move data{/if}</button>
+    {/snippet}
+  </Dialog>
 {/if}
 
 {#if userEdit}

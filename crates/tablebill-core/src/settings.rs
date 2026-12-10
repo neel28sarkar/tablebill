@@ -514,6 +514,12 @@ pub struct Devices {
 pub struct Backup {
     /// Make an encrypted backup automatically once a day.
     pub daily: bool,
+    /// When the daily backup is made ("HH:MM", local time) — the closing
+    /// time works well. If TableBill is not open then, the backup is made as
+    /// soon as it opens next.
+    pub time: String,
+    /// Also back up when the day is closed.
+    pub on_day_close: bool,
     /// Backup folder. Empty = <export_dir>/Backups
     pub folder: String,
     /// How many daily backups to keep.
@@ -523,6 +529,8 @@ impl Default for Backup {
     fn default() -> Self {
         Self {
             daily: true,
+            time: "23:00".into(),
+            on_day_close: true,
             folder: String::new(),
             keep: 30,
         }
@@ -558,6 +566,9 @@ impl Settings {
             .contains(&self.features.revise_window.as_str())
         {
             return Err(Error::invalid("Unknown setting for revising bills"));
+        }
+        if chrono::NaiveTime::parse_from_str(self.backup.time.trim(), "%H:%M").is_err() {
+            return Err(Error::invalid("Choose the backup time like 23:00"));
         }
         if !["per_bill", "daily"].contains(&self.tally.voucher_mode.as_str()) {
             return Err(Error::invalid("Tally vouchers must be per bill or daily"));

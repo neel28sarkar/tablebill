@@ -301,7 +301,9 @@ impl Store {
         }
         let out = self.day_summary(&sum.day)?;
         self.emit("day.closed", json!({ "day": out.day, "total": out.sales.net_after_credit_notes, "bills": out.sales.bills }));
-        let _ = self.backup_now();
+        if self.settings().backup.on_day_close {
+            let _ = self.backup_now();
+        }
         Ok(out)
     }
 

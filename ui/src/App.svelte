@@ -7,6 +7,7 @@
   import Setup from './screens/Setup.svelte';
   import Login from './screens/Login.svelte';
   import Recover from './screens/Recover.svelte';
+  import DataMissing from './screens/DataMissing.svelte';
   import Floor from './screens/Floor.svelte';
   import Order from './screens/Order.svelte';
   import Bills from './screens/Bills.svelte';
@@ -25,7 +26,7 @@
   import Spotlight from './components/Spotlight.svelte';
   import { OWNER_TOUR, STAFF_TOUR } from './help/content';
 
-  let phase = $state<'loading' | 'locked' | 'setup' | 'login' | 'ready' | 'offline' | 'pair' | 'kitchen'>('loading');
+  let phase = $state<'loading' | 'locked' | 'missing' | 'moving' | 'setup' | 'login' | 'ready' | 'offline' | 'pair' | 'kitchen'>('loading');
   let kitchenName = $state('');
   let unsub: (() => void) | null = null;
   // Screens re-fetch when this changes.
@@ -39,8 +40,15 @@
       setTimeout(boot, 3000);
       return;
     }
+    // The data is being moved to another folder: wait a moment.
+    if (app.status.moving) {
+      phase = 'moving';
+      setTimeout(boot, 1000);
+      return;
+    }
     // Phones and tablets: the owner must approve this device first.
     if (!app.status.local && app.status.device !== 'approved') return (phase = 'pair');
+    if (app.status.data_missing) return (phase = 'missing');
     if (app.status.locked) return (phase = 'locked');
     if (!app.status.setup) return (phase = app.status.local ? 'setup' : 'login');
     if (!hasToken()) return (phase = 'login');
@@ -199,6 +207,13 @@
     <div class="spinner"></div>
     <p class="muted">Connecting to TableBill…</p>
   </div>
+{:else if phase === 'moving'}
+  <div class="center-screen stack" style="align-items:center">
+    <div class="spinner"></div>
+    <p class="muted">Moving TableBill's data to the new folder… one moment.</p>
+  </div>
+{:else if phase === 'missing'}
+  <DataMissing onfound={boot} />
 {:else if phase === 'locked'}
   <Recover onunlocked={boot} />
 {:else if phase === 'setup'}

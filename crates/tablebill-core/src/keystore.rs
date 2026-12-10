@@ -97,6 +97,16 @@ pub fn store(data_dir: &Path, key: &str) -> Result<KeyLocation> {
     Ok(KeyLocation::File)
 }
 
+/// Forget the key kept for a data folder (after the data moved elsewhere).
+pub fn forget(data_dir: &Path) {
+    if std::env::var_os("TABLEBILL_NO_KEYCHAIN").is_none() {
+        if let Ok(e) = keyring::Entry::new(SERVICE, &account(data_dir)) {
+            let _ = e.delete_credential();
+        }
+    }
+    let _ = fs::remove_file(key_file(data_dir));
+}
+
 pub fn generate() -> String {
     security::random_hex(32)
 }
